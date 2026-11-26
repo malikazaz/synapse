@@ -42,6 +42,55 @@ def summary(path):
     return dict(counts)
 
 
+def review_export(row):
+    """Translate a snake_case Review export without inferring attempt order."""
+    score = outcome(row["score"])
+    declared = {"yes": "correct", "no": "incorrect", "partial": "partial"}[row["correct"]]
+    if score["result"] != declared:
+        raise ValueError("Result and marks disagree")
+    question = {
+        "externalQuestionId": row["question_id"], "category": row["category"],
+        "subcategory": row.get("subcategory"), "topicTitle": row["topic_title"],
+        "explanationHeading": row.get("explanation_topic_heading"),
+        "explanationSnippet": row.get("explanation_first300"), "references": row.get("nice_cks_links"),
+        "peerPctCorrect": float(str(row["pct_users_correct"]).removesuffix("%")) if row.get("pct_users_correct") is not None else None,
+    }
+    attempt = {
+        "answeredOn": row["date_answered"], "attemptNumber": row.get("attempt_number"),
+        "isFirstAttempt": row.get("first_attempt"), **score,
+    }
+    if row.get("flagged") is not None:
+        attempt["flagged"] = {"yes": True, "no": False, True: True, False: False}[row["flagged"]]
+    choices = {o["letter"]: o["text"] for o in row["options"]}
+    if len(choices) != len(row["options"]):
+        raise ValueError("Repeated option letter")
+    if row.get("multipart"):
+        parts = row["parts"]
+        if len(parts) != row["max_marks"] or len(parts) != score["score"]["den"]:
+            raise ValueError("Part count and available marks disagree")
+        # The standard option controls accept A–E. Keep the entire extended
+        # matching item and its individual answers in private review text.
+        lead = row.get("lead_in") or ""
+        full_choices = "\n".join(f"{k}. {v}" for k, v in choices.items())
+        if not all(str(v) in lead for v in choices.values()):
+            lead = full_choices + "\n\n" + lead
+        question["stem"] = "\n\n".join(filter(None, [row.get("theme"), lead] + [
+            f"Part {p['part']}. {p['stem']}" for p in parts
+        ]))
+        lines = []
+        for p in parts:
+            selected = f"{p.get('selected_answer') or 'unrecorded'} {p.get('selected_text') or ''}".strip()
+            correct = f"{p['correct_answer']} {p['correct_text']}"
+            lines.append(f"Part {p['part']} · Your answer {selected} · Correct answer {correct}\n{p.get('explanation_first300') or ''}")
+        question["explanationSnippet"] = "\n\n".join(lines)
+    else:
+        if set(choices) != set("ABCDE"):
+            raise ValueError("Single-answer item needs A–E choices")
+        question.update(stem=row["stem"], options=choices, correctAnswer=row["correct_answer"])
+        attempt["chosenAnswer"] = row.get("selected_answer")
+    return {**question, "attempts": [attempt]}
+
+
 def detailed(path):
     questions = {}
     with path.open(encoding="utf-8-sig") as handle:
@@ -50,6 +99,8 @@ def detailed(path):
                 continue
             try:
                 row = json.loads(line)
+                if "question_id" in row and "date_answered" in row:
+                    row = review_export(row)
                 external_id = row.get("externalQuestionId", row.get("passmedQuestionId"))
                 if external_id is None or not str(external_id).strip():
                     raise ValueError("Missing question ID")
@@ -87,10 +138,20 @@ def batches(items):
         yield current
 
 
+def mark_confirmed_first_attempts(items):
+    for item in items:
+        attempts = item["attempts"]
+        if len(attempts) != 1 or attempts[0].get("attemptNumber", 1) != 1 or attempts[0].get("isFirstAttempt") is False:
+            raise ValueError("First-attempt confirmation conflicts with the detailed history")
+        attempts[0]["isFirstAttempt"] = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary", type=Path)
     parser.add_argument("--detailed", type=Path)
+    parser.add_argument("--first-attempts-only", action="store_true",
+                        help="Use only when the owner has verified this extract contains first attempts only")
     args = parser.parse_args()
     if not (args.summary or args.detailed):
         parser.error("Supply --summary or --detailed")
@@ -99,7 +160,10 @@ def main():
     if args.detailed:
         target = Path(__file__).resolve().parents[1] / "private" / "passmedicine"
         target.mkdir(parents=True, exist_ok=True)
-        for group in batches(detailed(args.detailed)):
+        items = detailed(args.detailed)
+        if args.first_attempts_only:
+            mark_confirmed_first_attempts(items)
+        for group in batches(items):
             payload = {"source": "passmedicine", "sourceBank": "ukmla", "items": group}
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
             request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "synapse-passmedicine:" + digest))

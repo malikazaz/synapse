@@ -17,6 +17,10 @@ The summary CSV lacks question IDs and attempt order. Use it to reconcile catego
 
 For downloaded files, run `python scripts/prepare-passmedicine.py --summary <csv> --detailed <jsonl>` in the Synapse checkout. Either input may be supplied alone. The converter reports CSV counts and writes deterministic MCP payloads under the git-ignored `private/passmedicine` directory. Pass each payload to `import_external_attempts`.
 
+The converter also accepts the Review export with `question_id`, `date_answered` and `score`. Each multipart item remains one question and one scored attempt. Its shared choices, individual stems, selections, answer keys and explanations appear together in private review text. A blank attempt number and first-attempt flag remain unknown even when the file contains only one row for that ID.
+
+When the owner confirms that a specific extract contains first attempts only, add `--first-attempts-only` to the conversion command. It marks those attempts as first and stops if the detailed history contradicts that confirmation. Reimporting enriches the existing rows.
+
 ## Interpreting progress
 
 - A confirmed primary mapping scores the attempt. First attempts have weight 1, known repeats default to 0.5. The Study plan lets you set a weight from 0 to 1. Partial results earn their fraction of one question. Weighted accuracy is total weighted credit divided by total weight.
