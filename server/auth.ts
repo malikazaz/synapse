@@ -13,6 +13,18 @@ export function consentPolicy(redirectUri:string){
   assert(/^https?:$/.test(callback.protocol)&&/^https?:\/\/[a-z0-9.\[\]:-]+$/i.test(callback.origin),'Unsupported callback origin.');
   return `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self' ${callback.origin}`;
 }
+export function oauthHandoff(redirectTo:string){
+  // End the form submission on our own origin before navigating. Otherwise
+  // Chromium applies the consent form's CSP to the client's entire redirect
+  // chain, including onward sign-in and app-opening redirects we do not own.
+  consentPolicy(redirectTo); // Retain the same HTTP(S) callback validation.
+  const callback=new URL(redirectTo).href,nonce=crypto.randomUUID();
+  const scriptTarget=JSON.stringify(callback).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+  return new Response(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>Synapse connected</title><link rel="stylesheet" href="/styles.css"><main class="card padded" style="max-width:650px;margin:40px auto"><h1>Connection approved</h1><p>Returning to your app to finish connecting Synapse.</p><p>If nothing opens automatically, use Continue. If your app already shows Connected, you can close this window.</p><a id="continueOAuth" class="btn" href="${escape(callback)}" rel="noreferrer">Continue to your app</a></main><script nonce="${nonce}">window.location.replace(${scriptTarget});</script></html>`,{headers:{
+    'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+    'Content-Security-Policy':`default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`
+  }});
+}
 export function checkOrigin(req:Request,env:Env){assert(req.headers.get('Origin')===env.APP_ORIGIN,'Cross-origin request rejected.',403);}
 export async function actorFor(req:Request,env:Env):Promise<Actor|null>{
   const token=cookie(req,cookieName);if(!token)return null;
@@ -56,11 +68,11 @@ export async function authRoute(req:Request,env:Env){
       return new Response(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>Connect Synapse</title><link rel="stylesheet" href="/styles.css"><main class="card padded" style="max-width:650px;margin:40px auto"><h1>Connect Synapse</h1><p>Signed in as ${escape(actor.email)}.</p><p>Client: <strong>${escape(client?.clientName||auth.clientId)}</strong></p><p>Access requested: ${escape(auth.scope.join(', '))}.</p><p>This allows reading your saved questions and progress${auth.scope.includes('mcp:write')?', saving question packs, mapping proposals and reviews':''}. Scores are calculated by Synapse.</p><form method="post"><input type="hidden" name="csrf" value="${csrf}"><button class="btn" name="decision" value="allow">Connect</button> <button class="btn secondary" name="decision" value="deny">Cancel</button></form></main></html>`,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':consentPolicy(auth.redirectUri)}});
     }
     checkOrigin(req,env);const form=await req.formData();
-    const record=await env.DB.prepare('DELETE FROM login_states WHERE id=? AND nonce=? AND expires_at>? RETURNING *').bind('consent:'+String(form.get('csrf')),actor.id,Date.now()).first<any>();assert(record,'Consent expired.',403);
+    const record=await env.DB.prepare('DELETE FROM login_states WHERE id=? AND nonce=? AND expires_at>? RETURNING *').bind('consent:'+String(form.get('csrf')),actor.id,Date.now()).first<any>();assert(record,'Consent expired. Close this window and start Connect again in your app.',403);
     if(form.get('decision')!=='allow')return Response.redirect(env.APP_ORIGIN,302);
     const auth=JSON.parse(record.return_to);
     const result=await env.OAUTH_PROVIDER.completeAuthorization({request:auth,userId:actor.id,metadata:{},scope:auth.scope,props:{userId:actor.id,email:actor.email}});
-    return Response.redirect(result.redirectTo,302);
+    return oauthHandoff(result.redirectTo);
   }
   return null;
 }

@@ -8,9 +8,11 @@ import {createServer} from 'node:http';
 process.env.PLAYWRIGHT_BROWSERS_PATH=resolve('.cache/browsers');
 const origin='http://127.0.0.1:8791';
 const callbackUrl='http://127.0.0.1:8792/callback';
+const callbackLanding='http://127.0.0.1:8793/complete';
 const assets=new Map();for(const name of await readdir('dist',{recursive:true})){if(extname(name))assets.set('/'+name.replaceAll('\\','/'),await readFile('dist/'+name));}
 const mf=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',port:8791,modules:true,scriptPath:'.wrangler/build/index.js',compatibilityDate:'2026-10-30',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],d1Databases:['DB'],kvNamespaces:['OAUTH_KV'],bindings:{APP_ORIGIN:origin,OWNER_EMAIL:'owner@example.com',SHEETS_ENABLED:'false',SPREADSHEET_ID:'test-only'},serviceBindings:{ASSETS:req=>{const path=new URL(req.url).pathname.replace(/^\/$/,'/index.html'),body=assets.get(path);return new Response(body??'Not found',{status:body?200:404,headers:{'Content-Type':{'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png'}[extname(path)]??'text/plain'}});}}}));
 const sha=s=>createHash('sha256').update(s).digest('hex');
+const handoffUrl=async response=>{assert.equal(response.status,200);assert.equal(response.headers.get('Cache-Control'),'no-store');const html=await response.text();const target=html.match(/window\.location\.replace\((.+)\);<\/script>/)?.[1];assert.ok(target,'OAuth handoff must include a callback');return new URL(JSON.parse(target));};
 try{
   const db=await mf.getD1Database('DB');
   const sql=(await Promise.all((await readdir('migrations')).filter(f=>f.endsWith('.sql')).sort().map(f=>readFile('migrations/'+f,'utf8')))).join('\n');for(const statement of sql.split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(statement).run();
@@ -41,8 +43,10 @@ try{
   const verifier='v'.repeat(64),challenge=createHash('sha256').update(verifier).digest('base64url');
   const query=new URLSearchParams({client_id:client.client_id,redirect_uri:callbackUrl,response_type:'code',scope:'mcp:read mcp:write offline_access',state:'state',code_challenge:challenge,code_challenge_method:'S256',resource:origin+'/mcp'});
   const consent=await call('/authorize?'+query,{headers});assert.equal(consent.status,200);const html=await consent.text();const csrf=html.match(/name="csrf" value="([^"]+)"/)[1];
-  const allowed=await call('/authorize',{method:'POST',redirect:'manual',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,decision:'allow'}).toString()});assert.equal(allowed.status,302);
-  const code=new URL(allowed.headers.get('location')).searchParams.get('code');
+  const blockedConsent=await call('/authorize',{method:'POST',headers:{...headers,Origin:'https://other.example','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,decision:'allow'}).toString()});assert.equal(blockedConsent.status,403);
+  const allowed=await call('/authorize',{method:'POST',redirect:'manual',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,decision:'allow'}).toString()});
+  const code=(await handoffUrl(allowed)).searchParams.get('code');
+  const replayConsent=await call('/authorize',{method:'POST',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,decision:'allow'}).toString()});assert.equal(replayConsent.status,403);
   const tokenResponse=await call('/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,code,redirect_uri:callbackUrl,code_verifier:verifier,resource:origin+'/mcp'}).toString()});assert.equal(tokenResponse.status,200);const tokens=await tokenResponse.json();
   const mcpHeaders={Authorization:'Bearer '+tokens.access_token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'};
   const tools=await call('/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});assert.equal(tools.status,200);const listed=await tools.json();assert.equal(listed.result.tools.length,9);
@@ -72,7 +76,7 @@ try{
   query.set('scope','mcp:read');
   const readConsent=await call('/authorize?'+query,{headers}),readHtml=await readConsent.text(),readCsrf=readHtml.match(/name="csrf" value="([^"]+)"/)[1];
   const readAllow=await call('/authorize',{method:'POST',redirect:'manual',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:readCsrf,decision:'allow'}).toString()});
-  const readCode=new URL(readAllow.headers.get('location')).searchParams.get('code');
+  const readCode=(await handoffUrl(readAllow)).searchParams.get('code');
   const readToken=await(await call('/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,code:readCode,redirect_uri:callbackUrl,code_verifier:verifier,resource:origin+'/mcp'}).toString()})).json();
   const readHeaders={...mcpHeaders,Authorization:'Bearer '+readToken.access_token};
   const denied=await(await call('/mcp',{method:'POST',headers:readHeaders,body:JSON.stringify({jsonrpc:'2.0',id:99,method:'tools/call',params:{name:'save_question_pack',arguments:{requestId:randomUUID(),title:'Must not save',mode:'imported',questions:[{question:'Test?',options,answer:'A'}]}}})})).json();
@@ -82,7 +86,9 @@ try{
   console.log('Worker integration passed: private API, CSRF, real D1 writes, idempotency, OAuth consent/token exchange, read-only scope enforcement, nine authenticated MCP tools and 20-question generation.');
   if(process.argv.includes('--browser')){
     const {chromium}=await import('@playwright/test');const browser=await chromium.launch();
-    const callbackServer=createServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<h1>OAuth callback reached</h1>');});
+    const callbackServer=createServer((req,res)=>{const target=new URL(req.url,callbackUrl);if(target.searchParams.get('state')==='direct'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<h1>Direct OAuth callback reached</h1>');return;}res.writeHead(302,{Location:callbackLanding+target.search});res.end();});
+    const landingServer=createServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<h1>OAuth callback reached</h1>');});
+    await new Promise((resolve,reject)=>{landingServer.once('error',reject);landingServer.listen(8793,'127.0.0.1',resolve);});
     await new Promise((resolve,reject)=>{callbackServer.once('error',reject);callbackServer.listen(8792,'127.0.0.1',resolve);});
     try{
       const mobile=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true}),desktop=await browser.newContext();
@@ -130,9 +136,21 @@ try{
       consentPage.on('requestfailed',request=>consoleErrors.push(new URL(request.url()).origin+': '+request.failure()?.errorText));
       await consentPage.goto(origin+'/authorize?'+query);
       await consentPage.getByRole('button',{name:'Connect',exact:true}).click();
-      try{await consentPage.waitForURL(callbackUrl+'**',{timeout:5000});}catch{throw new Error('Browser consent navigation failed: '+consoleErrors.join(' | ')+'; path='+new URL(consentPage.url()).pathname+'; body='+(await consentPage.locator('body').innerText()).slice(0,1000));}
+      try{await consentPage.waitForURL(callbackLanding+'**',{timeout:5000});}catch{throw new Error('Browser consent navigation failed: '+consoleErrors.join(' | ')+'; path='+new URL(consentPage.url()).pathname+'; body='+(await consentPage.locator('body').innerText()).slice(0,1000));}
       const browserCallback=new URL(consentPage.url());assert.ok(browserCallback.searchParams.get('code'));assert.equal(browserCallback.searchParams.get('state'),'state');
-      console.log('Browser integration passed: one-click cross-origin OAuth callback; phone offline answer survives reload, computer resumes and completes, MCP retrieves results, duplicate-free sync and concurrent-device conflict preserves both paths.');
-    }finally{await browser.close();await new Promise(resolve=>callbackServer.close(resolve));}
+      // A callback with another origin in its redirect chain must still exchange
+      // exactly once with the original registered redirect URI and PKCE verifier.
+      const browserTokenResponse=await call('/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,code:browserCallback.searchParams.get('code'),redirect_uri:callbackUrl,code_verifier:verifier,resource:origin+'/mcp'}).toString()});assert.equal(browserTokenResponse.status,200);
+      const browserTokens=await browserTokenResponse.json();
+      const authenticated=await call('/mcp',{method:'POST',headers:{...mcpHeaders,Authorization:'Bearer '+browserTokens.access_token},body:JSON.stringify({jsonrpc:'2.0',id:'handoff-check',method:'tools/list',params:{}})});assert.equal(authenticated.status,200);
+      const replayCode=await call('/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,code:browserCallback.searchParams.get('code'),redirect_uri:callbackUrl,code_verifier:verifier,resource:origin+'/mcp'}).toString()});assert.notEqual(replayCode.status,200);
+      const directQuery=new URLSearchParams(query);directQuery.set('state','direct');await consentPage.goto(origin+'/authorize?'+directQuery);await consentPage.getByRole('button',{name:'Connect',exact:true}).click();await consentPage.waitForURL(callbackUrl+'**');assert.equal(new URL(consentPage.url()).searchParams.get('state'),'direct');
+      // A browser without scripts can follow the explicit continuation link.
+      const manualContext=await browser.newContext({javaScriptEnabled:false,serviceWorkers:'block'});
+      await manualContext.addCookies([{name:'synapse_session',value:'test-session',url:origin,httpOnly:true,sameSite:'Lax'}]);
+      const manualPage=await manualContext.newPage();await manualPage.goto(origin+'/authorize?'+query);await manualPage.getByRole('button',{name:'Connect',exact:true}).click();await manualPage.locator('#continueOAuth').waitFor();
+      assert.equal(new URL(manualPage.url()).origin,origin);await manualPage.locator('#continueOAuth').click();await manualPage.waitForURL(callbackLanding+'**');assert.ok(new URL(manualPage.url()).searchParams.get('code'));await manualContext.close();
+      console.log('Browser integration passed: one-click multi-origin OAuth callback and manual fallback; phone offline answer survives reload, computer resumes and completes, MCP retrieves results, duplicate-free sync and concurrent-device conflict preserves both paths.');
+    }finally{await browser.close();await new Promise(resolve=>callbackServer.close(resolve));await new Promise(resolve=>landingServer.close(resolve));}
   }
 }finally{await mf.dispose();}
