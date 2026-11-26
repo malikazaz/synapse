@@ -30,3 +30,19 @@ When the owner confirms that a specific extract contains first attempts only, ad
 - External stems, answer choices and snippets are available in private question review and account backups. MCP study tools return topic and performance metadata. Generate original questions only on a separate request.
 
 The weekly sync needs an assistant with access to the Review extract and the authenticated Synapse MCP. The website scheduler handles spreadsheet updates.
+
+## Official content-map tags
+
+Use the read-only `list_external_mappings` tool to audit question IDs, topics, domains, roles, statuses and mapping sources. It accepts optional filters and returns a `nextOffset` for pagination.
+
+Copy the conditions, presentations and AOCP/AOPK values from the question’s Passmedicine content-map links. Preserve tag wording and the capture date. For existing questions, send a metadata-only item to `import_external_attempts`, for example:
+
+```json
+{"externalQuestionId":"example-id","source_tags":{"conditions":["Fractures"],"presentations":[],"aocp_aopk":[],"captured_at":"2026-11-26"}}
+```
+
+Send an empty array for a missing tag group. AOCP/AOPK labels remain contextual. The server resolves exact typed catalogue labels, stable IDs and unambiguous aliases. Unresolved labels require reconciliation. A condition takes primary precedence when condition tags exist. For presentation-only items, choose a tagged presentation. Extra condition tags can be submitted as secondary mappings.
+
+Send `source: "passmed_tag"` and an optional `rationale` of up to 500 characters to `propose_external_mappings`. Trusted corrections to confirmed suggestions are checked against the stored tags and saved with history. New proposals still go through owner review. The Trust Passmedicine tags control is in Passmedicine review and defaults on. It applies to automatic supersession and tag resets. User edits and rejections stay locked.
+
+The differences filter compares eligible mapping fields with resolved source tags. Bulk reset previews the count across the whole review, keeps the current competency domain and applies extra tagged conditions for coverage. Sync status counts differing mapping rows, historical topic or domain replacements by source tags and owner-locked rows. The previous version recorded all approvals as user-authored. Those legacy approvals are protected until the owner identifies which suggestions were accepted unchanged. Their original confirmation timestamps were never recorded and remain unknown.

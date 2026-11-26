@@ -1,3 +1,4 @@
+import {sourceTags,tagResolver,tagPlan} from './passmed-tags';
 import {z} from 'zod';
 import {domain,uuid} from './schema';
 import {type Env,type Actor,assert,now} from './types';
@@ -13,15 +14,18 @@ const attempt=z.object({answeredOn:z.iso.date(),attemptNumber:positive.optional(
   .refine(a=>!a.score||a.result==='partial'||a.score.num===(a.result==='correct'?a.score.den:0),'Result and score disagree.')
   .refine(a=>!a.attemptNumber||a.isFirstAttempt===undefined||a.isFirstAttempt===(a.attemptNumber===1),'Attempt number and first-attempt flag disagree.');
 const option=z.string().min(1).max(4000);
+const tagFields={sourceTags:sourceTags.optional(),source_tags:sourceTags.optional()};
 const item=z.object({externalQuestionId:externalId,category:label,subcategory:label.optional(),topicTitle:label,stem:z.string().min(1).max(12000).optional(),
   options:z.object({A:option,B:option,C:option,D:option,E:option}).strict().optional(),correctAnswer:letter.optional(),explanationHeading:label.optional(),
   explanationSnippet:z.string().max(6000).optional(),references:z.array(z.url({protocol:/^https?$/})).max(30).optional(),peerPctCorrect:pct.optional(),
-  attempts:z.array(attempt).min(1).max(200)}).strict();
-export const importInput=z.object({requestId:uuid,source,sourceBank:z.literal('ukmla'),items:z.array(item).min(1).max(200)}).strict();
+  ...tagFields,attempts:z.array(attempt).min(1).max(200)}).strict();
+export const importInput=z.object({requestId:uuid,source,sourceBank:z.literal('ukmla'),items:z.array(z.union([item,z.object({externalQuestionId:externalId,...tagFields}).strict().refine(x=>x.sourceTags||x.source_tags,'Supply source tags for a metadata update.')])).min(1).max(200)}).strict();
 const mapping=z.object({externalQuestionId:externalId,ukmlaCondition:label.nullish(),ukmlaPresentation:label.nullish(),topicId:label,domain,
-  confidence:z.number().min(0).max(1),role:z.enum(['primary','secondary']).default('primary')}).strict();
+  confidence:z.number().min(0).max(1),role:z.enum(['primary','secondary']).default('primary'),source:z.enum(['assistant','passmed_tag','user']).optional(),rationale:z.string().trim().max(500).optional()}).strict();
 export const mappingsInput=z.object({requestId:uuid,mappings:z.array(mapping).min(1).max(500)}).strict();
 export const decisionInput=z.object({requestId:uuid,decisions:z.array(mapping.extend({revision:z.string().nullable(),previousTopicId:label.optional(),action:z.enum(['confirm','reject'])})).min(1).max(500)}).strict();
+export const listMappingsInput=z.object({externalQuestionId:externalId.optional(),status:z.enum(['proposed','confirmed','rejected']).optional(),
+  source:z.enum(['assistant','passmed_tag','user']).optional(),offset:z.number().int().nonnegative().default(0),limit:z.number().int().min(1).max(500).default(100)}).strict();
 export const statusInput=z.object({source}).strict();
 const category=z.object({answered:z.number().int().nonnegative(),total:z.number().int().nonnegative().nullish(),pct:pct.nullish(),peer_delta:z.number().min(-100).max(100).nullish()}).strict().refine(r=>r.total==null||r.answered<=r.total,'Answered exceeds total.');
 export const snapshotInput=z.object({source,capturedAt:z.union([z.iso.date(),z.iso.datetime()]),overallAnswered:z.number().int().nonnegative(),
@@ -96,7 +100,7 @@ function tally(t:ReturnType<typeof counts>,old:Row|undefined,row:Row,ignore:stri
 }
 export async function importExternal(env:Env,actor:Actor,input:unknown){
   const d=importInput.parse(input);distinct(d.items.map(q=>q.externalQuestionId));
-  assert(d.items.reduce((n,q)=>n+q.attempts.length,0)<=1000,'Limit each batch to 1,000 attempts and 200 questions.');
+  assert(d.items.reduce((n,q)=>n+('attempts' in q?q.attempts.length:0),0)<=1000,'Limit each batch to 1,000 attempts and 200 questions.');
   return mutate(env,actor,d.source,d.requestId,['import',d],async()=>{
     const ids=JSON.stringify(d.items.map(q=>q.externalQuestionId)),scope='SELECT id FROM external_questions WHERE user_id=? AND external_question_id IN (SELECT value FROM json_each(?))';
     const [qs,ats,maps,topics]=await Promise.all([
@@ -108,7 +112,16 @@ export async function importExternal(env:Env,actor:Actor,input:unknown){
     let sync=false;
     for(const i of d.items){
       const old=qs.find(r=>r.external_question_id===i.externalQuestionId);
-      const q:Row={id:old?.id??crypto.randomUUID(),user_id:actor.id,source:d.source,source_bank:d.sourceBank,external_question_id:i.externalQuestionId,
+      const incoming=i.sourceTags??i.source_tags;
+      assert(!(i.source_tags&&i.sourceTags),'Use one source tag field.');
+      const savedTags=old?.source_tags??null,encoded=incoming?JSON.stringify(incoming):savedTags;
+      if(savedTags&&incoming&&encoded!==savedTags)assert(Date.parse(incoming.captured_at)>=Date.parse(JSON.parse(savedTags).captured_at),'Source tags are older than the stored capture.',409);
+      if(!('attempts' in i)){
+        assert(old,'Import the question before attaching source tags.');
+        if(savedTags!==encoded){questionRows.push({...old,source_tags:encoded,updated_at:at});questions.updated++;}else questions.unchanged++;
+        continue;
+      }
+      const q:Row={source_tags:encoded,id:old?.id??crypto.randomUUID(),user_id:actor.id,source:d.source,source_bank:d.sourceBank,external_question_id:i.externalQuestionId,
         category:i.category.toLowerCase()==='msk'?'Musculoskeletal':i.category,topic_title:i.topicTitle,first_seen_at:old?.first_seen_at??at,updated_at:at};
       for(const [field,col] of Object.entries(fields) as [keyof typeof fields,string][]){
         const v=i[field];q[col]=v===undefined?old?.[col]??null:(typeof v==='object'?JSON.stringify(v):v);
@@ -152,39 +165,128 @@ export async function importExternal(env:Env,actor:Actor,input:unknown){
   });
 }
 
+async function mappingContext(env:Env,actor:Actor){
+  const [topics,questions,mappings,setting]=await Promise.all([catalogue(env),
+    queryRows(env,'SELECT id,external_question_id externalQuestionId,category,subcategory,topic_title topicTitle,source_tags FROM external_questions WHERE user_id=? ORDER BY category,topic_title,external_question_id',actor.id),
+    queryRows(env,'SELECT m.* FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk WHERE q.user_id=?',actor.id),
+    env.DB.prepare('SELECT trust_passmedicine_tags enabled FROM external_tag_settings WHERE user_id=?').bind(actor.id).first<{enabled:number}>()]);
+  const grouped=new Map<string,Row[]>(),resolve=tagResolver(topics);
+  for(const m of mappings){if(!grouped.has(m.external_question_fk))grouped.set(m.external_question_fk,[]);grouped.get(m.external_question_fk)!.push(m);}
+  const items=questions.map(q=>{
+    const sourceTags=q.source_tags?JSON.parse(q.source_tags):null,maps=grouped.get(q.id)??[],resolved=resolve(sourceTags);
+    return {id:q.id,externalQuestionId:String(q.externalQuestionId),topicTitle:q.topicTitle,category:q.category,subcategory:q.subcategory,sourceTags,mappings:maps,resolved,...tagPlan(resolved,maps)};
+  });
+  return {topics,items,trust:setting?!!setting.enabled:true};
+}
+export async function saveTagTrust(env:Env,actor:Actor,input:unknown){
+  const d=z.object({requestId:uuid,enabled:z.boolean()}).strict().parse(input);
+  return mutate(env,actor,'passmedicine',d.requestId,['trust',d],async()=>({
+    statements:[env.DB.prepare('INSERT INTO external_tag_settings VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET trust_passmedicine_tags=excluded.trust_passmedicine_tags').bind(actor.id,Number(d.enabled))],
+    result:{trustPassmedicineTags:d.enabled}}));
+}
+type Change={old?:Row;next?:Row;reason:string};
+function writeChanges(env:Env,actor:Actor,changes:Change[]){
+  const changed=changes.filter(({old,next})=>!old||!next||['synapse_topic_id','domain','ukmla_condition','ukmla_presentation','source','status','confidence','rationale','legacy_review'].some(k=>(old[k]??null)!==(next[k]??null)));
+  const remove=changed.filter(({old,next})=>old&&old.synapse_topic_id!==next?.synapse_topic_id).map(c=>c.old!.revision);
+  const history=changed.filter(c=>c.old?.status==='confirmed').map(({old,next,reason})=>({id:old!.revision,user_id:actor.id,external_question_fk:old!.external_question_fk,role:old!.role,
+    old_topic:old!.synapse_topic_id,old_domain:old!.domain,old_source:old!.source,confirmed_at:old!.confirmed_at,replaced_at:now(),reason,
+    replacement_topic:next?.synapse_topic_id??null,replacement_domain:next?.domain??null,replacement_source:next?.source??'passmed_tag'}));
+  const statements=upserts(env,'mapping_history',history,['id']);
+  if(remove.length)statements.push(env.DB.prepare('DELETE FROM external_question_mappings WHERE revision IN (SELECT value FROM json_each(?))').bind(JSON.stringify(remove)));
+  statements.push(...upserts(env,'external_question_mappings',changed.flatMap(c=>c.next?[c.next]:[]),mappingKey));
+  if(changed.some(c=>c.old?.status==='confirmed'||c.next?.status==='confirmed'))statements.push(sheetJob(env,actor));
+  return {statements,changed:changed.length};
+}
 export async function mapExternal(env:Env,actor:Actor,input:unknown,confirm=false){
   const d=confirm?decisionInput.parse(input):mappingsInput.parse(input);
   const entries='decisions' in d?d.decisions:d.mappings;
   distinct(entries.map(m=>JSON.stringify([m.externalQuestionId,m.role,m.role==='primary'?null:m.topicId])));
   return mutate(env,actor,'passmedicine',d.requestId,[confirm?'review':'propose',d],async()=>{
-    const [topics,qs,current]=await Promise.all([catalogue(env),queryRows(env,'SELECT id,external_question_id FROM external_questions WHERE user_id=?',actor.id),
-      queryRows(env,'SELECT m.* FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk WHERE q.user_id=?',actor.id)]);
+    const {topics,items,trust}=await mappingContext(env,actor);
     const resolve=(value:string|null|undefined,type:string)=>{
       if(!value)return null;
       const found=topics.filter(t=>t.type===type&&(t.id===value||normalize(t.label)===normalize(value)));
       assert(found.length===1,'Unknown or ambiguous UKMLA '+type+'. Use an ID from get_ukmla_content_map.');return found[0].id;
     };
-    const rows=[],remove=[];
+    const changes:Change[]=[];
     for(const m of entries){
-      const q=qs.find(q=>q.external_question_id===m.externalQuestionId),topic=topics.find(t=>t.id===m.topicId);
+      const q=items.find(q=>q.externalQuestionId===m.externalQuestionId),topic=topics.find(t=>t.id===m.topicId);
       assert(q&&topic,'Unknown question or topic ID.');
       const condition=resolve(m.ukmlaCondition,'Condition')??(topic.type==='Condition'?topic.id:null);
       const presentation=resolve(m.ukmlaPresentation,'Presentation')??(topic.type==='Presentation'?topic.id:null);
       assert([condition,presentation].includes(topic.id),'Primary topic must match its UKMLA condition or presentation.');
       const previous='previousTopicId' in m?m.previousTopicId:m.topicId;
-      const old=current.find(x=>x.external_question_fk===q.id&&x.role===m.role&&(m.role==='primary'||x.synapse_topic_id===previous));
-      if('revision' in m)assert((old?.revision??null)===m.revision,'Mapping changed on another device. Refresh before confirming.',409);
-      else assert(!old||old.status==='proposed','Only the user can change a reviewed mapping.',409);
-      if(old&&old.synapse_topic_id!==m.topicId)remove.push(old);
-      rows.push({external_question_fk:q.id,role:m.role,ukmla_condition:condition,ukmla_presentation:presentation,synapse_topic_id:topic.id,
-        domain:m.domain,confidence:m.confidence,status:'action' in m?(m.action==='reject'?'rejected':'confirmed'):'proposed',
-        proposed_by:confirm?'user':'assistant',revision:crypto.randomUUID()});
+      const old=q.mappings.find(x=>x.role===m.role&&(m.role==='primary'||x.synapse_topic_id===previous));
+      let origin=m.source??'assistant',status='proposed';
+      if('action' in m&&'revision' in m){
+        assert((old?.revision??null)===m.revision,'Mapping changed on another device. Refresh before confirming.',409);
+        status=m.action==='reject'?'rejected':'confirmed';
+        const accepted=old&&old.synapse_topic_id===topic.id&&old.domain===m.domain&&old.ukmla_condition===condition&&old.ukmla_presentation===presentation;
+        origin=accepted&&status==='confirmed'?old.source:'user';
+      }else{
+        assert(origin!=='user','Manual provenance is assigned by the review screen.');
+        assert(old?.source!=='user','This mapping is user locked.',409);
+        if(origin==='passmed_tag'){
+          const tags=q.resolved,allowed=m.role==='secondary'||tags.conditions.length?tags.conditions:tags.presentations;
+          assert(!tags.unknown.length&&allowed.includes(topic.id)&&(!condition||tags.conditions.includes(condition))&&(!presentation||tags.presentations.includes(presentation)),'Mapping must match stored, resolved Passmedicine tags.');
+          if(m.role==='secondary'){
+            const primary=entries.find(x=>x.externalQuestionId===m.externalQuestionId&&x.role==='primary')?.topicId??q.mappings.find(x=>x.role==='primary')?.synapse_topic_id;
+            assert(primary!==topic.id,'Secondary coverage must refer to an extra condition.');
+          }
+          if(old?.status==='confirmed'){
+            assert(trust,'Trust Passmedicine tags is off.',409);status='confirmed';
+          }else assert(!old||old.status==='proposed','Only the user can change a reviewed mapping.',409);
+          if(m.role==='secondary'&&trust&&q.mappings.some(x=>x.role==='primary'&&x.status==='confirmed'))status='confirmed';
+        }else assert(!old||old.status==='proposed','Only the user can change a reviewed mapping.',409);
+      }
+      const next={external_question_fk:q.id,role:m.role,ukmla_condition:condition,ukmla_presentation:presentation,synapse_topic_id:topic.id,
+        domain:m.domain,confidence:m.confidence,status,source:origin,rationale:m.rationale??(confirm?old?.rationale:null)??null,
+        proposed_by:confirm?'user':'assistant',revision:crypto.randomUUID(),confirmed_at:status==='confirmed'?(old?.status==='confirmed'&&old.synapse_topic_id===topic.id&&old.domain===m.domain?old.confirmed_at:now()):null,legacy_review:old?.legacy_review&&origin==='user'&&old.domain===m.domain&&old.synapse_topic_id===topic.id?1:0};
+      changes.push({old,next,reason:m.rationale||(origin==='passmed_tag'?'Reconciled with stored Passmedicine tags':'Owner mapping review')});
     }
-    const statements=[];
-    if(remove.length)statements.push(env.DB.prepare(`DELETE FROM external_question_mappings WHERE revision IN (SELECT value->>'$.revision' FROM json_each(?))`).bind(JSON.stringify(remove)));
-    statements.push(...upserts(env,'external_question_mappings',rows,mappingKey));
-    if(confirm)statements.push(sheetJob(env,actor));
-    return {statements,result:{count:rows.length,reviewUrl:env.APP_ORIGIN+'/?view=passmedicine'}};
+    const work=writeChanges(env,actor,changes);
+    return {statements:work.statements,result:{count:entries.length,changed:work.changed,reviewUrl:env.APP_ORIGIN+'/?view=passmedicine'}};
+  });
+}
+function resetVersion(q:{sourceTags:any;mappings:Row[]}){
+  return JSON.stringify([q.sourceTags,q.mappings.map(m=>m.revision).sort()]);
+}
+// Older releases stored the reviewer's identity in proposed_by for every approval.
+// Only the owner can attest that a specific legacy row was accepted unchanged.
+export async function classifyLegacy(env:Env,actor:Actor,input:unknown){
+  const d=z.object({requestId:uuid,externalQuestionId:externalId,revision:uuid,acceptedUnchanged:z.boolean()}).strict().parse(input);
+  return mutate(env,actor,'passmedicine',d.requestId,['legacy-origin',d],async()=>{
+    const row=await env.DB.prepare(`SELECT m.* FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk
+      WHERE q.user_id=? AND q.external_question_id=? AND m.revision=? AND m.legacy_review=1 AND m.status='confirmed'`).bind(actor.id,d.externalQuestionId,d.revision).first<Row>();
+    assert(row,'Legacy mapping changed or its origin has already been verified.',409);
+    const origin=d.acceptedUnchanged?'assistant':'user';
+    const stmt=env.DB.prepare('UPDATE external_question_mappings SET source=?,legacy_review=0,revision=? WHERE revision=?').bind(origin,crypto.randomUUID(),d.revision);
+    return {statements:[stmt],result:{source:origin}};
+  });
+}
+export async function resetTags(env:Env,actor:Actor,input:unknown){
+  const d=z.object({requestId:uuid,questions:z.array(z.object({externalQuestionId:externalId,version:z.string()})).min(1).max(5000)}).strict().parse(input);
+  distinct(d.questions.map(q=>q.externalQuestionId));
+  return mutate(env,actor,'passmedicine',d.requestId,['reset-tags',d],async()=>{
+    const {items,trust}=await mappingContext(env,actor);assert(trust,'Trust Passmedicine tags is off.',409);
+    const changes:Change[]=[];
+    for(const selected of d.questions){
+      const q=items.find(q=>q.externalQuestionId===selected.externalQuestionId);assert(q,'Unknown question.');
+      const primary=q.mappings.find(m=>m.role==='primary');assert(primary?.source!=='user','This mapping is user locked.',409);
+      if(!q.canReset)continue;
+      assert(selected.version===resetVersion(q),'Source tags or mappings changed. Review the latest values.',409);
+      const reason='Owner reset to stored Passmedicine tags';
+      const tagRow=(id:string,role:string,old?:Row)=>({external_question_fk:q.id,role,ukmla_condition:q.resolved.conditions.includes(id)?id:null,
+        ukmla_presentation:q.resolved.presentations.includes(id)?id:role==='primary'?q.resolved.presentations[0]??null:null,synapse_topic_id:id,
+        domain:old?.domain??primary!.domain,confidence:1,status:'confirmed',source:'passmed_tag',rationale:reason,proposed_by:'user',revision:crypto.randomUUID(),confirmed_at:now(),legacy_review:0});
+      if(primary!.status!=='confirmed'||q.different.includes(primary!.revision))changes.push({old:primary,next:tagRow(q.target,'primary',primary),reason});
+      for(const m of q.mappings.filter(m=>m.role==='secondary'&&m.source!=='user'&&!q.expectedSecondary.includes(m.synapse_topic_id)))changes.push({old:m,reason});
+      for(const id of q.expectedSecondary){
+        const old=q.mappings.find(m=>m.role==='secondary'&&m.synapse_topic_id===id);
+        if(old?.source!=='user')changes.push({old,next:tagRow(id,'secondary',old),reason});
+      }
+    }
+    const work=writeChanges(env,actor,changes);return {statements:work.statements,result:{changed:work.changed}};
   });
 }
 export async function saveSnapshot(env:Env,actor:Actor,input:unknown){
@@ -194,7 +296,7 @@ export async function saveSnapshot(env:Env,actor:Actor,input:unknown){
     peer_avg_pct=excluded.peer_avg_pct,percentile=excluded.percentile,per_category=excluded.per_category,per_subcategory=excluded.per_subcategory`).bind(actor.id,d.source,capturedAt,d.overallAnswered,d.overallPct,d.peerAvgPct??null,d.percentile??null,JSON.stringify(d.perCategory),JSON.stringify(d.perSubcategory)).run();
   return {source:d.source,capturedAt};
 }
-export async function externalStatus(env:Env,actor:Actor,input:unknown){
+export async function externalStatus(env:Env,actor:Actor,input:unknown,context?:Awaited<ReturnType<typeof mappingContext>>){
   const {source}=statusInput.parse(input);
   const [counts,last]=await Promise.all([
     env.DB.prepare(`WITH qs AS (SELECT id FROM external_questions WHERE user_id=? AND source=?), ats AS (SELECT a.* FROM external_attempts a JOIN qs ON qs.id=a.external_question_fk),
@@ -213,7 +315,10 @@ export async function externalStatus(env:Env,actor:Actor,input:unknown){
     return {category,firstAttempts:c?.answered??0,computedPct,snapshotAnswered:s?.answered??null,snapshotPct:s?.pct??null,
       delta:computedPct!=null&&s?.pct!=null?Math.round((computedPct-s.pct)*10)/10:null,complete:s!=null&&(c?.answered??0)===s.answered};
   });
-  return {source,...counts,lastSnapshot,drift};
+  const ctx=context??await mappingContext(env,actor);
+  const history=await env.DB.prepare("SELECT count(*) n FROM mapping_history WHERE user_id=? AND replacement_source='passmed_tag' AND (replacement_topic IS NOT old_topic OR replacement_domain IS NOT old_domain)").bind(actor.id).first<{n:number}>();
+  return {source,...counts,lastSnapshot,drift,trustPassmedicineTags:ctx.trust,supersededMappings:history?.n??0,
+    mappingsDifferingFromSourceTags:ctx.items.reduce((n,q)=>n+q.different.length,0),userLockedMappings:ctx.items.reduce((n,q)=>n+q.mappings.filter(m=>m.source==='user').length,0)};
 }
 export async function externalEvidence(env:Env,actor:Actor){
   const [settings,rows]=await Promise.all([getStudySettings(env,actor),queryRows(env,`SELECT a.id,a.answered_on answeredOn,a.is_first_attempt firstAttempt,a.result,a.score_num num,a.score_den den,
@@ -239,10 +344,17 @@ export async function remediation(env:Env,actor:Actor){
     WHERE a.user_id=? GROUP BY q.id HAVING max(a.flagged)=1 OR max(a.is_first_attempt IS 1 AND a.result<>'correct')=1 ORDER BY lastAnsweredOn DESC,q.external_question_id`,actor.id);
 }
 export async function reviewList(env:Env,actor:Actor){
-  const [status,questions,mappings]=await Promise.all([externalStatus(env,actor,{source:'passmedicine'}),
-    queryRows(env,'SELECT id,external_question_id externalQuestionId,category,subcategory,topic_title topicTitle FROM external_questions WHERE user_id=? ORDER BY category,topic_title,external_question_id',actor.id),
-    queryRows(env,'SELECT m.* FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk WHERE q.user_id=?',actor.id)]);
-  return {...status,questions:questions.map(q=>({...q,mappings:mappings.filter(m=>m.external_question_fk===q.id)}))};
+  const ctx=await mappingContext(env,actor),status=await externalStatus(env,actor,{source:'passmedicine'},ctx);
+  return {...status,questions:ctx.items.map(q=>({...q,resetVersion:q.canReset?resetVersion(q):null}))};
+}
+export async function listExternalMappings(env:Env,actor:Actor,input:unknown){
+  const d=listMappingsInput.parse(input);
+  const rows=await queryRows(env,`SELECT q.external_question_id externalQuestionId,m.synapse_topic_id topicId,m.domain,m.role,m.status,m.source,
+    m.rationale,m.confirmed_at confirmedAt,m.revision FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk
+    WHERE q.user_id=? AND (? IS NULL OR q.external_question_id=?) AND (? IS NULL OR m.status=?) AND (? IS NULL OR m.source=?)
+    ORDER BY q.external_question_id,m.role,m.synapse_topic_id LIMIT ? OFFSET ?`,actor.id,d.externalQuestionId??null,d.externalQuestionId??null,
+    d.status??null,d.status??null,d.source??null,d.source??null,d.limit+1,d.offset);
+  return {mappings:rows.slice(0,d.limit),nextOffset:rows.length>d.limit?d.offset+d.limit:null};
 }
 export async function reviewQuestion(env:Env,actor:Actor,id:string){
   const q=await env.DB.prepare('SELECT * FROM external_questions WHERE user_id=? AND external_question_id=?').bind(actor.id,id).first<Row>();

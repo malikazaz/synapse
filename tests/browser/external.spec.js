@@ -33,3 +33,23 @@ test('condition heatmap separates scored and coverage-only external evidence',as
   await page.getByLabel('Evidence source').selectOption('external');await page.getByLabel('Include Passmedicine in competency').uncheck();
   await expect(page.locator('#conditionHeat')).toContainText('0 seen · 0 with a correct answer · 1 untested');
 });
+
+test('tag differences show provenance and bulk reset requires approval',async({page})=>{
+  const posts=[],topics=[{id:'C1',type:'Condition',label:'Old topic'}];
+  const q={externalQuestionId:'17',category:'MSK',topicTitle:'Example',sourceTags:{conditions:['Fractures'],presentations:[],aocp_aopk:['Assessment']},
+    different:['r'],mappings:[{role:'primary',source:'assistant',status:'confirmed',domain:'recognition',synapse_topic_id:'C1',revision:'r'}],canReset:true,resetVersion:'version'};
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/external/reset-tags'){posts.push(route.request().postDataJSON());q.different=[];q.canReset=false;}
+    const data={'/api/status':{actor:{id:'fixture'},connected:true},'/api/topics':topics,'/api/external/review':{trustPassmedicineTags:true,questions:[q],totalQuestions:1,totalAttempts:1,unconfirmedMappings:0},'/api/external/reset-tags':{changed:1}};
+    await route.fulfill({json:data[path]??[]});
+  });
+  await page.goto('/?view=passmedicine');
+  await page.getByLabel('Differs from Passmed tag').check();
+  await expect(page.getByText(/Conditions · Fractures/)).toBeVisible();
+  const bulk=page.getByRole('button',{name:'Reset all to Passmed tags (1)',exact:true});
+  page.once('dialog',d=>d.dismiss());await bulk.click();expect(posts).toHaveLength(0);
+  page.once('dialog',d=>d.accept());await bulk.click();await expect.poll(()=>posts.length).toBe(1);
+  expect(posts[0].questions).toEqual([{externalQuestionId:'17',version:'version'}]);
+  await expect(page.getByRole('button',{name:'Reset all to Passmed tags (0)',exact:true})).toBeDisabled();
+});

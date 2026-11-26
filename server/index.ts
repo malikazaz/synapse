@@ -1,4 +1,4 @@
-import {reviewList,reviewQuestion,mapExternal} from './external';
+import {reviewList,reviewQuestion,mapExternal,saveTagTrust,resetTags,classifyLegacy} from './external';
 import {curriculumContext,previewCurriculum,confirmCurriculum} from './curriculum';
 import {performanceProfile} from './performance';
 import OAuthProvider from '@cloudflare/workers-oauth-provider';
@@ -39,6 +39,9 @@ async function routes(req:Request,env:Env,ctx:ExecutionContext):Promise<Response
   if(path==='/api/study-settings'&&req.method==='POST')return json(await saveStudySettings(env,actor,await body(req)));
   if(path==='/api/catalog/preview'&&req.method==='POST')return json(await previewCatalog(env,actor,await body(req)));
   if(path==='/api/catalog/confirm'&&req.method==='POST'){const d=z.object({previewId:uuid}).strict().parse(await body(req));return json(await confirmCatalog(env,actor,d.previewId));}
+  if(path==='/api/external/trust'&&req.method==='POST')return json(await saveTagTrust(env,actor,await body(req)));
+  if(path==='/api/external/legacy-origin'&&req.method==='POST')return json(await classifyLegacy(env,actor,await body(req)));
+  if(path==='/api/external/reset-tags'&&req.method==='POST'){const result=await resetTags(env,actor,await body(req));if(result.changed)ctx.waitUntil(syncSheets(env));return json(result);}
   if(path==='/api/external/review'&&req.method==='GET')return json(await reviewList(env,actor));
   if(path==='/api/external/question'&&req.method==='GET')return json(await reviewQuestion(env,actor,url.searchParams.get('id')??''));
   if(path==='/api/external/decisions'&&req.method==='POST'){const r=await mapExternal(env,actor,await body(req),true);ctx.waitUntil(syncSheets(env));return json(r);}

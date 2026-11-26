@@ -19,6 +19,10 @@ export async function renderExternal(panel,app){
   const categories=titles(data.questions.map(q=>q.category)),settings=app.externalFilters??{};
   panel.innerHTML=`<h1>Passmedicine</h1><p>${data.totalQuestions} questions · ${data.totalAttempts} attempts · ${data.unconfirmedMappings} proposed mappings</p>
     ${snapshotCard(data)}<section class="card padded"><h2>Review mappings</h2>
+    <label><input id="pmTrust" type="checkbox" ${data.trustPassmedicineTags!==false?'checked':''}> Trust Passmedicine tags</label>
+    <p class="fine-print">Allow official tag corrections to replace confirmed suggestions. Hand-edited mappings stay locked.</p>
+    <label><input type="checkbox" id="pmDiff"> Differs from Passmed tag</label>
+    <button class="btn secondary" id="pmResetAll"></button><p role="status" id="pmTagMessage"></p>
     <div class="curriculum-filters"><label>Category<select id="pmCategory"><option value="">All categories</option>${options(categories)}</select></label>
     <label>Subcategory<select id="pmSub"></select></label><label>Mapping status<select id="pmStatus"><option value="">All statuses</option>${options(['unmapped','proposed','confirmed','rejected'])}</select></label>
     <label>Confidence<select id="pmConfidence"><option value="">All confidence levels</option><option value="low">Below 80%</option><option value="high">80% or more</option></select></label></div>
@@ -27,6 +31,23 @@ export async function renderExternal(panel,app){
     <div class="row"><button class="btn secondary" id="pmPrev">Previous</button><button class="btn secondary" id="pmNext">Next</button></div>
     <datalist id="pmTopics">${topics.map(t=>`<option value="${esc(t.id)}">${esc(t.label)} · ${esc(t.type)}</option>`).join('')}</datalist></section>`;
   let page=settings.page??0,bulk=[],busy=false;
+  const resettable=data.questions.filter(q=>q.canReset);
+  get('pmDiff').checked=!!settings.differences;
+  get('pmResetAll').textContent='Reset all to Passmed tags ('+resettable.length+')';
+  get('pmResetAll').disabled=!resettable.length||data.trustPassmedicineTags===false;
+  async function changeTags(path,payload){
+    if(busy)return;busy=true;panel.inert=true;
+    try{const result=await app.api(path,{requestId:crypto.randomUUID(),...payload});await app.show('passmedicine');app.notify?.(result.changed==null?'Preference saved.':result.changed+' mapping changes saved.');}
+    catch(e){get('pmTagMessage').textContent=e.message;get('pmTrust').checked=data.trustPassmedicineTags!==false;}
+    finally{panel.inert=false;busy=false;}
+  }
+  function reset(questions){
+    if(questions.length&&window.confirm('Apply the stored Passmedicine tags to '+questions.length+' question(s) and recalculate progress? Previous confirmed mappings will be kept in history.')){
+      return changeTags('external/reset-tags',{questions:questions.map(q=>({externalQuestionId:q.externalQuestionId,version:q.resetVersion}))});
+    }
+  }
+  get('pmTrust').onchange=()=>changeTags('external/trust',{enabled:get('pmTrust').checked});
+  get('pmResetAll').onclick=()=>reset(resettable);
   const entries=data.questions.flatMap(q=>q.mappings.length?q.mappings.map(m=>({q,m})): [{q,m:null}]);
   for(const id of ['pmCategory','pmStatus','pmConfidence','pmThreshold'])if(settings[id]!=null)get(id).value=settings[id];
   function subcategories(){const subs=titles(data.questions.filter(q=>!get('pmCategory').value||q.category===get('pmCategory').value).map(q=>q.subcategory));get('pmSub').innerHTML='<option value="">All subcategories</option>'+options(subs);}
@@ -46,6 +67,21 @@ export async function renderExternal(panel,app){
   function row(entry){
     const {q,m}=entry,t=byId.get(m?.synapse_topic_id),el=document.createElement('details');el.className='ext-review-row';
     el.innerHTML=`<summary><strong>${esc(q.topicTitle)}</strong><small>${esc(q.category)} · #${esc(q.externalQuestionId)} · ${esc(m?.status??'unmapped')}${m?' · '+percent(m.confidence*100):''}</small><span>${t?esc(t.label)+' · '+esc(m.domain)+' · '+m.role:'Choose a UKMLA topic'}</span></summary>`;
+    const tags=q.sourceTags;
+    const provenance=document.createElement('small');provenance.textContent=m?.legacy_review?'Earlier review · authorship unverified · locked':m?.source==='user'?'Your mapping · locked':m?.source==='passmed_tag'?'Passmedicine mapping':'Suggested mapping';
+    el.firstElementChild.append(provenance);
+    const tagLabel=document.createElement('small');
+    tagLabel.textContent=tags?[['Conditions',tags.conditions],['Presentations',tags.presentations],['AOCP/AOPK',tags.aocp_aopk]].filter(([,v])=>v?.length).map(([k,v])=>k+' · '+v.join(', ')).join(' / ')||'No catalogue tags in this capture':'Passmedicine tags awaiting import';
+    el.firstElementChild.append(tagLabel);
+    if(m?.legacy_review&&m.status==='confirmed'){
+      const verify=document.createElement('button');verify.className='btn secondary';verify.textContent='I accepted this suggestion unchanged';
+      verify.onclick=()=>{if(window.confirm('Allow trusted Passmedicine tags to correct this legacy suggestion? Keep it locked if you edited it yourself.'))changeTags('external/legacy-origin',{externalQuestionId:q.externalQuestionId,revision:m.revision,acceptedUnchanged:true});};
+      el.append(verify);
+    }
+    if(q.resolved?.unknown?.length){const warning=document.createElement('small');warning.textContent='Catalogue match needed · '+q.resolved.unknown.join(', ');el.firstElementChild.append(warning);}
+    if(q.canReset&&m?.role==='primary'){
+      const button=document.createElement('button');button.className='btn secondary';button.textContent='Reset to Passmed tag';button.disabled=data.trustPassmedicineTags===false;button.onclick=()=>reset([q]);el.append(button);
+    }
     el.ontoggle=async()=>{
       if(!el.open||el.querySelector('form'))return;
       const form=document.createElement('form');el.append(form);
@@ -67,7 +103,8 @@ export async function renderExternal(panel,app){
   }
   function draw(){
     const category=get('pmCategory').value,sub=get('pmSub').value,status=get('pmStatus').value,band=get('pmConfidence').value;
-    const filtered=entries.filter(({q,m})=>(!category||q.category===category)&&(!sub||q.subcategory===sub)&&(!status||(m?.status??'unmapped')===status)&&(!band||(band==='high')===((m?.confidence??0)>=.8)));
+    const differences=get('pmDiff').checked;
+    const filtered=entries.filter(({q,m})=>(!differences||q.different?.includes(m?.revision))&&(!category||q.category===category)&&(!sub||q.subcategory===sub)&&(!status||(m?.status??'unmapped')===status)&&(!band||(band==='high')===((m?.confidence??0)>=.8)));
     const threshold=get('pmThreshold'),valid=threshold.value!==''&&threshold.validity.valid;
     bulk=valid?filtered.filter(({m})=>m?.status==='proposed'&&m.confidence>=Number(threshold.value)/100).slice(0,500):[];
     get('pmBulk').textContent='Confirm '+bulk.length+' matching proposals';get('pmBulk').disabled=!bulk.length;
@@ -75,8 +112,9 @@ export async function renderExternal(panel,app){
     get('pmCount').textContent=filtered.length?`${page*20+1}–${Math.min(page*20+20,filtered.length)} of ${filtered.length} mappings`:'No questions match these filters.';
     get('pmRows').replaceChildren(...filtered.slice(page*20,page*20+20).map(row));
     get('pmPrev').disabled=!page;get('pmNext').disabled=(page+1)*20>=filtered.length;
-    app.externalFilters=Object.fromEntries(['pmCategory','pmSub','pmStatus','pmConfidence','pmThreshold'].map(id=>[id,get(id).value]));app.externalFilters.page=page;
+    app.externalFilters=Object.fromEntries(['pmCategory','pmSub','pmStatus','pmConfidence','pmThreshold'].map(id=>[id,get(id).value]));app.externalFilters.page=page;app.externalFilters.differences=differences;
   }
+  get('pmDiff').onchange=()=>{page=0;draw();};
   get('pmBulk').onclick=()=>submit(bulk.map(e=>decision(e,'confirm')));
   get('pmPrev').onclick=()=>{page--;draw();};get('pmNext').onclick=()=>{page++;draw();};
   for(const id of ['pmCategory','pmSub','pmStatus','pmConfidence','pmThreshold'])get(id).oninput=()=>{if(id==='pmCategory')subcategories();page=0;draw();};
