@@ -49,10 +49,25 @@ try{
   const replayConsent=await call('/authorize',{method:'POST',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,decision:'allow'}).toString()});assert.equal(replayConsent.status,403);
   const tokenResponse=await call('/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client.client_id,code,redirect_uri:callbackUrl,code_verifier:verifier,resource:origin+'/mcp'}).toString()});assert.equal(tokenResponse.status,200);const tokens=await tokenResponse.json();
   const mcpHeaders={Authorization:'Bearer '+tokens.access_token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'};
-  const tools=await call('/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});assert.equal(tools.status,200);const listed=await tools.json();assert.equal(listed.result.tools.length,9);
+  const tools=await call('/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});assert.equal(tools.status,200);const listed=await tools.json();assert.equal(listed.result.tools.length,14);
   const context=await call('/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'get_study_context',arguments:{}}})});assert.equal(context.status,200);const result=await context.json();assert.equal(result.result.structuredContent.topics[0].status,'Untested');
   assert.equal(result.result.structuredContent.sourcePolicy.version,'uk-sources-1');assert.ok(result.result.structuredContent.sourcePolicy.references.some(s=>s.name==='BNF'));
   const mcpCall=async(name,args)=>{const response=await call('/mcp',{method:'POST',headers:mcpHeaders,body:JSON.stringify({jsonrpc:'2.0',id:randomUUID(),method:'tools/call',params:{name,arguments:args}})});const body=await response.json();assert.equal(response.status,200);assert.ok(!body.result.isError,JSON.stringify(body));return body.result.structuredContent;};
+
+  const imported=await mcpCall('import_external_attempts',{requestId:randomUUID(),source:'passmedicine',sourceBank:'ukmla',items:[{externalQuestionId:'worker-q',topicTitle:'Example',category:'Example',attempts:[{answeredOn:'2026-11-24',attemptNumber:1,result:'partial',score:{num:2,den:3}}]}]});
+  assert.equal(imported.attempts.inserted,1);
+  assert.equal((await mcpCall('get_external_sync_status',{source:'passmedicine'})).totalQuestions,1);
+  assert.equal((await mcpCall('get_ukmla_content_map',{type:'Condition'})).topics[0].id,'C1');
+  const mapping={externalQuestionId:'worker-q',ukmlaCondition:'C1',topicId:'C1',domain:'recognition',confidence:0.9};
+  await mcpCall('propose_external_mappings',{requestId:randomUUID(),mappings:[mapping]});
+  await mcpCall('save_external_stats_snapshot',{source:'passmedicine',capturedAt:'2026-11-26',overallAnswered:1,overallPct:66.7,perCategory:{Example:{answered:1,pct:66.7}}});
+  assert.equal((await call('/api/external/question?id=worker-q')).status,401);
+  const review=await(await call('/api/external/review',{headers})).json();
+  assert.equal(review.drift[0].delta,0);assert.equal(review.questions.length,1);
+  const confirmed=await call('/api/external/decisions',{method:'POST',headers,body:JSON.stringify({requestId:randomUUID(),decisions:[{...mapping,action:'confirm',revision:review.questions[0].mappings[0].revision}]})});
+  assert.equal(confirmed.status,200,await confirmed.text());
+  assert.equal((await mcpCall('get_study_context',{})).sources.external.count,1);
+  assert.equal((await mcpCall('get_study_context',{includeExternal:false})).sources.external.count,0);
   const skill=await mcpCall('get_akt_generation_skill',{});assert.equal(skill.version,'akt-2');
   assert.equal(result.result.structuredContent.generationSkill.version,skill.version);
   assert.equal(result.result.structuredContent.generationSkill.requiredBeforeGeneration,true);
@@ -83,7 +98,7 @@ try{
   assert.equal(denied.result.isError,true);assert.match(denied.result.content[0].text,/mcp:write scope required/);
   assert.equal((await db.prepare("SELECT count(*) n FROM packs WHERE title='Must not save'").first()).n,0);
   mcpHeaders.Authorization=readHeaders.Authorization; // Re-consent invalidates the earlier grant.
-  console.log('Worker integration passed: private API, CSRF, real D1 writes, idempotency, OAuth consent/token exchange, read-only scope enforcement, nine authenticated MCP tools and 20-question generation.');
+  console.log('Worker integration passed: private API, CSRF, real D1 writes, idempotency, OAuth consent/token exchange, read-only scope enforcement, fourteen authenticated MCP tools and 20-question generation.');
   if(process.argv.includes('--browser')){
     const {chromium}=await import('@playwright/test');const browser=await chromium.launch();
     const callbackServer=createServer((req,res)=>{const target=new URL(req.url,callbackUrl);if(target.searchParams.get('state')==='direct'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<h1>Direct OAuth callback reached</h1>');return;}res.writeHead(302,{Location:callbackLanding+target.search});res.end();});

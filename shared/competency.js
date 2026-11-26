@@ -1,6 +1,20 @@
 import { DOMAINS } from './quiz.js';
-export const RULE_VERSION = 'ccs-2-akt';
+export const RULE_VERSION = 'ccs-3-external';
 const DAY = 86400000;
+export function evidenceStats(rows) {
+  const weight = rows.reduce((n,r)=>n+(r.weight??1),0);
+  const earned = rows.reduce((n,r)=>n+(r.credit??Number(r.correct))*(r.weight??1),0);
+  return {count:rows.length,weight,accuracy:weight?100*earned/weight:null};
+}
+export function sourceStats(rows) {
+  return {native:evidenceStats(rows.filter(r=>r.source!=='external')),external:evidenceStats(rows.filter(r=>r.source==='external')),combined:evidenceStats(rows)};
+}
+function spaced(later,earlier) {
+  const localDay=value=>value.length===10?value:new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
+  if(later.length===10||earlier.length===10)return Date.parse(localDay(later))-Date.parse(localDay(earlier))>=7*DAY;
+  return Date.parse(later)-Date.parse(earlier)>=7*DAY;
+}
+const fresh = row=>row.source!=='external'||row.firstAttempt===1;
 
 // rows are first selections, ordered by actual first exposure. Excluded/unmapped
 // first exposures still consume the fingerprint: later retakes cannot gain credit.
@@ -15,17 +29,17 @@ export function eligibleEvidence(rows) {
 
 function snapshot(rows) {
   const recent = rows.slice(-20);
-  const accuracy = recent.length ? recent.filter(r => r.correct).length / recent.length * 100 : null;
+  const accuracy = evidenceStats(recent).accuracy;
   const domains = DOMAINS.map(id => {
     const rs = recent.filter(r => r.domain === id);
-    return { id, count: rs.length, accuracy: rs.length ? rs.filter(r => r.correct).length / rs.length * 100 : null };
+    return { id, count: new Set(rs.map(r=>r.externalQuestionId??r.fingerprint??r.eventId)).size, accuracy: evidenceStats(rs).accuracy };
   });
   const assessments = [...new Set(rows.map(r => r.sessionId))].map(id => {
-    const rs = rows.filter(r => r.sessionId === id);
-    return { at: rs[0].completedAt, count: rs.length, accuracy: rs.filter(r => r.correct).length / rs.length * 100 };
+    const rs = rows.filter(r => r.sessionId === id && fresh(r));
+    return { at: rs[0]?.completedAt, count: rs.length, accuracy: evidenceStats(rs).accuracy };
   }).filter(a => a.count >= 5).sort((a,b) => a.at.localeCompare(b.at));
   const latest = assessments.at(-1);
-  const retained = latest && latest.accuracy >= 85 && assessments.some(a => Date.parse(latest.at) - Date.parse(a.at) >= 7 * DAY);
+  const retained = latest && latest.accuracy >= 85 && assessments.some(a => spaced(latest.at,a.at));
   const covered = domains.every(d => d.count >= 2);
   const clinical=recent.filter(r=>r.learningStage==='clinical');
   const applied=clinical.length>=5&&clinical.filter(r=>r.correct).length/clinical.length>=.8;
@@ -57,7 +71,7 @@ export function calculateCompetency(rows, now = new Date().toISOString()) {
     const s = snapshot(prefix);
     if (s.status !== 'Green') { previousGreen = null; greenChecks = 0; continue; }
     if (!previousGreen) { previousGreen = at; greenChecks = 1; }
-    else if (sessionRows.length >= 5 && sessionRows.filter(r => r.correct).length / sessionRows.length >= .85 && Date.parse(at) - Date.parse(previousGreen) >= 7 * DAY) {
+    else if (sessionRows.filter(fresh).length >= 5 && evidenceStats(sessionRows.filter(fresh)).accuracy >= 85 && spaced(at,previousGreen)) {
       greenChecks++; previousGreen = at;
     }
   }

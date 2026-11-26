@@ -16,3 +16,5 @@ backups/
 *service-account*.json
 *credentials*.json
 private/
+passmed_history_*.csv
+passmed_detailed_*.jsonl

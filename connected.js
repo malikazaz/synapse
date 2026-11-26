@@ -1,3 +1,4 @@
+import {renderExternal} from './external-ui.js';
 import {loadPackLibrary,renderLibrary} from './library-ui.js';
 import {isClosed,hasPending,sessionSummaries,sessionListHtml,closeFromList} from './session-ui.js';
 import {renderCurriculumProgress} from './curriculum-ui.js';
@@ -34,7 +35,7 @@ class Connected {
     this.initialised=true;
     this.notify(this.actor?'Your saved quizzes and progress are connected.':this.connected?'Paste or upload a quiz, or sign in to sync.':'Local quizzes ready. Connected services await account setup.');
     const params=new URLSearchParams(location.search);
-    try{if(params.has('mapping')){await this.show('packs');await this.renderMappings(document.getElementById('workspace'),params.get('mapping'));}else if(params.has('pack'))await this.openPack(params.get('pack'));else if(params.has('session'))await this.resume(params.get('session'));else if(!this.renderToken)await this.show(['home','sources','packs','progress','settings','study','performance','quiz'].includes(params.get('view'))?params.get('view'):'home');}catch(e){this.notify(e.message,true);}
+    try{if(params.has('mapping')){await this.show('packs');await this.renderMappings(document.getElementById('workspace'),params.get('mapping'));}else if(params.has('pack'))await this.openPack(params.get('pack'));else if(params.has('session'))await this.resume(params.get('session'));else if(!this.renderToken)await this.show(['home','sources','packs','progress','settings','study','performance','passmedicine','quiz'].includes(params.get('view'))?params.get('view'):'home');}catch(e){this.notify(e.message,true);}
     window.addEventListener('online',()=>this.tick());window.addEventListener('focus',()=>this.tick());
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.tick();});
     setInterval(()=>{if(!document.hidden)this.tick();},15000);
@@ -141,6 +142,7 @@ class Connected {
       if(view==='progress')await this.renderProgress(content);
       if(view==='settings')await this.renderSettings(content);
       if(view==='study')await renderStudyPlan(content,this);
+      if(view==='passmedicine')await renderExternal(content,this);
       if(view==='performance')await renderPerformance(content,this);
       if(!content.hasChildNodes())throw new Error('This view could not be loaded. Update Synapse and try again.');
       if(this.renderToken===token){panel.replaceChildren(content);if(view==='home')this.homeUpdated=Date.now();if(view==='packs')this.libraryUpdated=Date.now();}

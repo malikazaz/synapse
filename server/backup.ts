@@ -4,8 +4,14 @@ import { question,uuid,eventInput,domain } from './schema';
 import { fingerprint,replay } from '../shared/quiz.js';
 import {studyPreferences} from './study';
 import {libraryPreferences} from './library';
-const tables=['topics','curriculum_blocks','curriculum_items','packs','pack_library','questions','mappings','mapping_proposals','sessions','mutations','answer_events','exclusions','reviews','audit','study_settings'] as const;
+const externalTables=['external_questions','external_attempts','external_question_mappings','external_stats_snapshots','external_batches'] as const;
+const tables=['topics','curriculum_blocks','curriculum_items','packs','pack_library','questions','mappings','mapping_proposals','sessions','mutations','answer_events','exclusions','reviews','audit','study_settings',...externalTables] as const;
 const columns:Record<string,string[]>={
+  external_questions:'id user_id source source_bank external_question_id category subcategory topic_title stem options correct_answer explanation_heading explanation_snippet references peer_pct_correct first_seen_at updated_at'.split(' '),
+  external_attempts:'id user_id external_question_fk answered_on attempt_number day_ordinal is_first_attempt chosen_answer result score_num score_den flagged import_batch_id imported_at'.split(' '),
+  external_question_mappings:'external_question_fk role ukmla_condition ukmla_presentation synapse_topic_id domain confidence status proposed_by revision'.split(' '),
+  external_stats_snapshots:'user_id source captured_at overall_answered overall_pct peer_avg_pct percentile per_category per_subcategory'.split(' '),
+  external_batches:'user_id source request_id revision digest result'.split(' '),
   pack_library:['pack_id','owner','collection','pinned','archived','revision','updated_at'],
   curriculum_blocks:['id','year','label','topic_block','status','source_name','source_hash','imported_at'],
   curriculum_items:['id','block_id','source_label','source_type','topic_id','section','priority','source_locator','match_method','notes'],
@@ -18,13 +24,16 @@ const columns:Record<string,string[]>={
 export async function exportBackup(env:Env,actor:Actor){
   // The deployment is single-owner. Assert ownership before exporting related tables.
   const foreign=await env.DB.prepare('SELECT count(*) n FROM packs WHERE owner<>?').bind(actor.id).first<any>();assert(!foreign.n,'Backup requires a single-owner database.',409);
-  const data:Record<string,any[]>={};for(const t of tables)data[t]=t==='study_settings'?(await env.DB.prepare('SELECT * FROM study_settings WHERE owner=?').bind(actor.id).all<any>()).results:(await env.DB.prepare(`SELECT * FROM ${t}`).all<any>()).results;
-  return {format:'synapse-backup-v3',exportedAt:new Date().toISOString(),data};
+  const data:Record<string,any[]>={};for(const t of tables)data[t]=t==='external_question_mappings'?(await env.DB.prepare('SELECT m.* FROM external_question_mappings m JOIN external_questions q ON q.id=m.external_question_fk WHERE q.user_id=?').bind(actor.id).all<any>()).results:t.startsWith('external_')?(await env.DB.prepare(`SELECT * FROM ${t} WHERE user_id=?`).bind(actor.id).all<any>()).results:t==='study_settings'?(await env.DB.prepare('SELECT * FROM study_settings WHERE owner=?').bind(actor.id).all<any>()).results:(await env.DB.prepare(`SELECT * FROM ${t}`).all<any>()).results;
+  return {format:'synapse-backup-v4',exportedAt:new Date().toISOString(),data};
 }
 export async function restoreBackup(env:Env,actor:Actor,input:unknown){
-  const b=z.object({format:z.enum(['synapse-backup-v1','synapse-backup-v2','synapse-backup-v3']),exportedAt:z.string().datetime(),data:z.record(z.string(),z.array(z.record(z.string(),z.unknown())).max(30000))}).strict().parse(input);
+  const b=z.object({format:z.enum(['synapse-backup-v1','synapse-backup-v2','synapse-backup-v3','synapse-backup-v4']),exportedAt:z.string().datetime(),data:z.record(z.string(),z.array(z.record(z.string(),z.unknown())).max(30000))}).strict().parse(input);
   if(b.format==='synapse-backup-v1'){assert(!Object.hasOwn(b.data,'study_settings'),'Invalid legacy backup.');b.data.study_settings=[];b.data.curriculum_blocks=[];b.data.curriculum_items=[];}
-  if(b.format!=='synapse-backup-v3'){assert(!Object.hasOwn(b.data,'pack_library'),'Invalid legacy library.');b.data.pack_library=[];}
+  if(b.format==='synapse-backup-v1'||b.format==='synapse-backup-v2'){assert(!Object.hasOwn(b.data,'pack_library'),'Invalid legacy library.');b.data.pack_library=[];}
+  if(b.format!=='synapse-backup-v4')for(const t of externalTables){assert(!b.data[t]?.length,'Invalid legacy external data.');b.data[t]=[];}
+  const externalOccupied=await env.DB.prepare('SELECT 1 FROM external_questions UNION ALL SELECT 1 FROM external_stats_snapshots LIMIT 1').first();
+  assert(!externalOccupied,'Restore requires an empty account.',409);
   assert(Object.keys(b.data).sort().join() === [...tables].sort().join(),'Backup table set is invalid.');
   for(const row of b.data.pack_library){uuid.parse(row.pack_id);assert(b.data.packs.some(p=>p.id===row.pack_id),'Unknown library pack.');assert([0,1].includes(Number(row.pinned))&&[0,1].includes(Number(row.archived)),'Invalid library state.');libraryPreferences.parse({collection:row.collection,pinned:!!row.pinned,archived:!!row.archived});z.number().int().positive().parse(row.revision);z.iso.datetime().parse(row.updated_at);}
   assert(b.data.study_settings.length<=1,'Backup contains multiple study plans.');
@@ -49,9 +58,13 @@ export async function restoreBackup(env:Env,actor:Actor,input:unknown){
   let rowCount=0;
   for(const table of tables){const normalized=[];for(const row of b.data[table]){
     const cols=columns[table];assert(Object.keys(row).every(k=>cols.includes(k))&&cols.every(k=>Object.hasOwn(row,k)),'Invalid backup columns.');
-    const values=cols.map(k=>k==='owner'?actor.id:row[k]);assert(values.every(v=>v===null||typeof v==='string'||typeof v==='number'),'Invalid backup value.');
+    const values=cols.map(k=>(k==='owner'||k==='user_id')?actor.id:row[k]);assert(values.every(v=>v===null||typeof v==='string'||typeof v==='number'),'Invalid backup value.');
     normalized.push(Object.fromEntries(cols.map((k,i)=>[k,values[i]])));rowCount++;
-  }if(normalized.length){const cols=columns[table];const conflict=table==='topics'?" WHERE true ON CONFLICT(id) DO UPDATE SET label=excluded.label,systems=excluded.systems,blocks=excluded.blocks,aliases=excluded.aliases,active=excluded.active":'';stmts.push(env.DB.prepare(`INSERT INTO ${table}(${cols.join(',')}) SELECT ${cols.map(k=>`json_extract(value,'$.${k}')`).join(',')} FROM json_each(?)${conflict}`).bind(JSON.stringify(normalized)));}}
+  }if(normalized.length){const cols=columns[table];const conflict=table==='topics'?" WHERE true ON CONFLICT(id) DO UPDATE SET label=excluded.label,systems=excluded.systems,blocks=excluded.blocks,aliases=excluded.aliases,active=excluded.active":'';const insertSQL=`INSERT INTO ${table}(${cols.map(k=>'\x22'+k+'\x22').join(',')}) SELECT ${cols.map(k=>`json_extract(value,'$.${k}')`).join(',')} FROM json_each(?)${conflict}`;
+    let chunk:string[]=[],size=0;
+    for(const row of normalized){const value=JSON.stringify(row);if(chunk.length&&size+value.length>100000){stmts.push(env.DB.prepare(insertSQL).bind('['+chunk.join(',')+']'));chunk=[];size=0;}chunk.push(value);size+=value.length;}
+    if(chunk.length)stmts.push(env.DB.prepare(insertSQL).bind('['+chunk.join(',')+']'));
+  }}
   assert(rowCount<=5000,'Restore exceeds the initial 5,000-row transaction limit; use the documented D1 backup procedure.');
   stmts.push(env.DB.prepare('INSERT INTO sync_jobs(id,owner,next_at,updated_at) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor.id,new Date().toISOString(),new Date().toISOString()));
   await env.DB.batch(stmts);return {restored:true};

@@ -1,3 +1,4 @@
+import {reviewList,reviewQuestion,mapExternal} from './external';
 import {curriculumContext,previewCurriculum,confirmCurriculum} from './curriculum';
 import {performanceProfile} from './performance';
 import OAuthProvider from '@cloudflare/workers-oauth-provider';
@@ -13,10 +14,10 @@ import {previewCatalog,confirmCatalog} from './catalog';
 import {getStudySettings,saveStudySettings} from './study';
 import {listPacks,saveLibraryPreferences} from './library';
 
-async function body(req:Request){
-  assert(Number(req.headers.get('content-length')??0)<=2*1024*1024,'Request too large.',413);
+async function body(req:Request,limit=2*1024*1024){
+  assert(Number(req.headers.get('content-length')??0)<=limit,'Request too large.',413);
   const reader=req.body?.getReader();assert(reader,'Request body missing.');const chunks:Uint8Array[]=[];let size=0;
-  while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2*1024*1024){await reader.cancel();throw new HttpError(413,'Request too large.');}chunks.push(value);}
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit){await reader.cancel();throw new HttpError(413,'Request too large.');}chunks.push(value);}
   const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}return JSON.parse(new TextDecoder().decode(bytes));
 }
 async function routes(req:Request,env:Env,ctx:ExecutionContext):Promise<Response>{
@@ -38,7 +39,10 @@ async function routes(req:Request,env:Env,ctx:ExecutionContext):Promise<Response
   if(path==='/api/study-settings'&&req.method==='POST')return json(await saveStudySettings(env,actor,await body(req)));
   if(path==='/api/catalog/preview'&&req.method==='POST')return json(await previewCatalog(env,actor,await body(req)));
   if(path==='/api/catalog/confirm'&&req.method==='POST'){const d=z.object({previewId:uuid}).strict().parse(await body(req));return json(await confirmCatalog(env,actor,d.previewId));}
-  if(path==='/api/progress'&&req.method==='GET')return json(await store.progress(env,actor));
+  if(path==='/api/external/review'&&req.method==='GET')return json(await reviewList(env,actor));
+  if(path==='/api/external/question'&&req.method==='GET')return json(await reviewQuestion(env,actor,url.searchParams.get('id')??''));
+  if(path==='/api/external/decisions'&&req.method==='POST'){const r=await mapExternal(env,actor,await body(req),true);ctx.waitUntil(syncSheets(env));return json(r);}
+  if(path==='/api/progress'&&req.method==='GET')return json(await store.progress(env,actor,url.searchParams.get('includeExternal')!=='false'));
   if(path==='/api/packs'){
     if(req.method==='POST')return json(await store.savePack(env,actor,await body(req),'imported'),201);
     if(req.method==='GET')return json(await listPacks(env,actor,z.coerce.number().int().min(0).parse(url.searchParams.get('offset')??0)));
@@ -56,7 +60,7 @@ async function routes(req:Request,env:Env,ctx:ExecutionContext):Promise<Response
     const id=uuid.parse(parts[2]);if(req.method==='GET')return json(await store.getSession(env,actor,id));
     if(req.method==='POST'){const s=await store.updateSession(env,actor,id,await body(req));if(s.status==='completed')ctx.waitUntil(syncSheets(env));return json(s);}
   }
-  if(path==='/api/performance'&&req.method==='GET')return json(await performanceProfile(env,actor,{topicId:url.searchParams.get('topicId')??undefined,block:url.searchParams.get('block')??undefined,allBlocks:url.searchParams.get('allBlocks')==='true'}));
+  if(path==='/api/performance'&&req.method==='GET')return json(await performanceProfile(env,actor,{includeExternal:url.searchParams.get('includeExternal')!=='false',topicId:url.searchParams.get('topicId')??undefined,block:url.searchParams.get('block')??undefined,allBlocks:url.searchParams.get('allBlocks')==='true'}));
   if(path==='/api/results'&&req.method==='GET')return json(await store.results(env,actor,url.searchParams.get('id')||undefined));
   if(path==='/api/mappings'&&req.method==='POST')return json(await store.proposeMappings(env,actor,await body(req)));
   if(path==='/api/mappings'&&req.method==='GET')return json((await env.DB.prepare("SELECT * FROM mapping_proposals WHERE owner=? AND pack_id=? AND status='pending'").bind(actor.id,uuid.parse(url.searchParams.get('packId'))).all<any>()).results.map(r=>({...r,payload:JSON.parse(r.payload)})));
@@ -65,7 +69,7 @@ async function routes(req:Request,env:Env,ctx:ExecutionContext):Promise<Response
   if(path==='/api/sync'&&req.method==='GET')return json({enabled:env.SHEETS_ENABLED==='true',jobs:(await env.DB.prepare('SELECT status,error,updated_at FROM sync_jobs WHERE owner=? ORDER BY updated_at DESC LIMIT 10').bind(actor.id).all()).results});
   if(path==='/api/sync'&&req.method==='POST')return json(await syncSheets(env,true));
   if(path==='/api/backup'&&req.method==='GET')return json(await exportBackup(env,actor));
-  if(path==='/api/restore'&&req.method==='POST')return json(await restoreBackup(env,actor,await body(req)));
+  if(path==='/api/restore'&&req.method==='POST')return json(await restoreBackup(env,actor,await body(req,16*1024*1024)));
   throw new HttpError(404,'Endpoint not found.');
 }
 export async function handle(req:Request,env:Env,ctx:ExecutionContext){

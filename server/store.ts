@@ -3,6 +3,8 @@ import { packInput, updateInput, proposalInput, reviewInput, uuid } from './sche
 import { assert, HttpError, now, type Env, type Actor } from './types';
 import { fingerprint, digest, replay, balancedKey, LETTERS, DOMAINS } from '../shared/quiz.js';
 import { calculateCompetency, eligibleEvidence } from '../shared/competency.js';
+import {externalEvidence,relatedCoverage} from './external';
+import {sourceStats} from '../shared/competency.js';
 import {learningProgress} from '../shared/learning.js';
 
 export async function topics(env: Env) {
@@ -20,6 +22,11 @@ export async function savePack(env: Env, actor: Actor, input: unknown, origin: '
   const hash = await digest(data);
   const old = await env.DB.prepare('SELECT request_hash FROM packs WHERE id=? AND owner=?').bind(data.requestId, actor.id).first<any>();
   if (old) { assert(old.request_hash === hash, 'Request ID already used for different content.', 409); return getPack(env,actor,data.requestId); }
+  if(origin==='chatgpt'){
+    const stems=JSON.stringify(data.questions.map(q=>q.question.trim()));
+    const copied=await env.DB.prepare("SELECT 1 FROM external_questions WHERE user_id=? AND lower(trim(stem)) IN (SELECT lower(value) FROM json_each(?)) LIMIT 1").bind(actor.id,stems).first();
+    assert(!copied,'This stem is saved for private Passmedicine review. Write an original question.');
+  }
   const known = new Set((await topics(env)).map(t=>t.id));
   const key = data.answerKey ?? (origin === 'chatgpt' ? balancedKey(data.questions.length) : data.questions.map(q=>q.answer).join(''));
   assert(key.length === data.questions.length, 'Answer key length must match the pack.');
@@ -87,13 +94,14 @@ export async function updateSession(env: Env, actor: Actor, id: string, input: u
   assert(result[0].meta.changes===1,'Session changed on another device.',409);
   return getSession(env,actor,id);
 }
-export async function evidence(env: Env, actor: Actor) {
+export async function evidence(env: Env, actor: Actor,includeExternal=true) {
   const {results}=await env.DB.prepare(`WITH first_answers AS (
     SELECT e.*,e.rowid AS exposure_order,row_number() OVER(PARTITION BY e.session_id,e.question_id ORDER BY e.sequence) AS n FROM answer_events e JOIN sessions s ON s.id=e.session_id WHERE s.owner=?
   ) SELECT e.id AS eventId,e.exposure_order AS exposureOrder,q.fingerprint,e.session_id AS sessionId,e.received_at AS exposedAt,s.completed_at AS completedAt,m.topic_id AS topicId,m.domain,e.selection,q.payload,x.fingerprint AS excluded
   FROM first_answers e JOIN questions q ON q.id=e.question_id JOIN sessions s ON s.id=e.session_id
   LEFT JOIN mappings m ON m.question_id=q.id LEFT JOIN exclusions x ON x.fingerprint=q.fingerprint WHERE e.n=1`).bind(actor.id).all<any>();
-  return results.map(r=>({...r,correct:r.selection===JSON.parse(r.payload).answer,learningStage:JSON.parse(r.payload).learningStage??null}));
+  const native=results.map(r=>({...r,source:'native',correct:r.selection===JSON.parse(r.payload).answer,learningStage:JSON.parse(r.payload).learningStage??null}));
+  return includeExternal?[...native,...await externalEvidence(env,actor)]:native;
 }
 export async function closeSession(env:Env,actor:Actor,id:string,input:unknown){
   const d=z.object({mutationId:uuid,expectedRevision:z.number().int().nonnegative(),action:z.enum(['end','discard'])}).strict().parse(input),hash=await digest(d);
@@ -110,10 +118,14 @@ export async function closeSession(env:Env,actor:Actor,id:string,input:unknown){
   if(status==='completed')statements.push(env.DB.prepare(`INSERT INTO sync_jobs(id,owner,next_at,updated_at) SELECT ?,?,?,? WHERE ${guard}`).bind(d.mutationId,actor.id,time,time,id,actor.id,d.mutationId));
   const changes=await env.DB.batch(statements);assert(changes[0].meta.changes===1,'Session changed on another device. Refresh before closing it.',409);return getSession(env,actor,id);
 }
-export async function progress(env: Env, actor: Actor) {
-  const [ts,ev]=await Promise.all([topics(env),evidence(env,actor)]);
+export async function progress(env: Env, actor: Actor,includeExternal=true) {
+  const [ts,ev,links]=await Promise.all([topics(env),evidence(env,actor,includeExternal),includeExternal?relatedCoverage(env,actor):[]]);
   const eligible=eligibleEvidence(ev);
-  return ts.map(t=>{const rows=eligible.filter(e=>e.topicId===t.id);return {...t,...calculateCompetency(rows),learning:learningProgress(rows)};});
+  return ts.map(t=>{const rows=eligible.filter(e=>e.topicId===t.id);const sources=sourceStats(rows);
+    const linked=new Set(links.filter(m=>[m.topicId,m.conditionId,m.presentationId].includes(t.id)).map(m=>m.questionId));
+    const native=rows.filter(e=>e.source==='native'),external=rows.filter(e=>e.source==='external');
+    const coverageBySource={native:{seen:native.length,correct:native.filter(e=>e.correct).length},external:{seen:linked.size,correct:new Set(external.filter(e=>e.correct).map(e=>e.externalQuestionId)).size}};
+    return {...t,...calculateCompetency(rows),sources,coverageBySource,learning:learningProgress(rows)};});
 }
 export async function proposeMappings(env: Env, actor: Actor, input: unknown) {
   const d=proposalInput.parse(input),p=await getPack(env,actor,d.packId),known=new Set((await topics(env)).map(t=>t.id));
