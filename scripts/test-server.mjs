@@ -10,5 +10,5 @@ http.createServer(async(req,res)=>{
   if(!publicOnly&&path==='/api/status'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({connected:false,actor:null}));return;}
   if(!publicOnly&&path.startsWith('/api/')){res.writeHead(401,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"Sign in required"}');return;}
   const target=resolve(root,'.'+(path==='/'?'/index.html':path));if(!target.startsWith(root+sep)){res.writeHead(403).end();return;}
-  try{const bytes=await readFile(target);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png'})[extname(target)]??'application/octet-stream');res.end(bytes);}catch{res.writeHead(404).end();}
+  try{const bytes=await readFile(target);res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg'})[extname(target)]??'application/octet-stream');res.end(bytes);}catch{res.writeHead(404).end();}
 }).listen(port,'127.0.0.1');

@@ -71,7 +71,8 @@ try{
   await mcpCall('import_external_attempts',{requestId:randomUUID(),source:'passmedicine',sourceBank:'ukmla',items:[{externalQuestionId:'worker-q',source_tags:{presentations:[],conditions:['Example'],aocp_aopk:[],captured_at:'2026-11-26'}}]});
   await mcpCall('propose_external_mappings',{requestId:randomUUID(),mappings:[{...mapping,source:'passmed_tag',rationale:'Official condition tag'}]});
   assert.equal((await mcpCall('list_external_mappings',{externalQuestionId:'worker-q'})).mappings[0].source,'passmed_tag');
-  const skill=await mcpCall('get_akt_generation_skill',{});assert.equal(skill.version,'akt-2');
+  const skill=await mcpCall('get_akt_generation_skill',{});assert.equal(skill.version,'akt-3');
+  assert.ok(skill.referenceValues.catalogue.some(group=>group.tests.some(test=>test.name==='Potassium')));
   assert.equal(result.result.structuredContent.generationSkill.version,skill.version);
   assert.equal(result.result.structuredContent.generationSkill.requiredBeforeGeneration,true);
   assert.equal(skill.practicePaperCalibration.sampleSize,30);
@@ -89,8 +90,10 @@ try{
   assert.equal(firstPage.items.length,100);assert.equal(firstPage.nextOffset,100);assert.equal(lastPage.items.length,2);assert.equal(lastPage.nextOffset,null);assert.equal(lastPage.items[1].source_label,'Guide topic 101');
   assert.equal((await call('/api/curriculum?offset=-1',{headers})).status,400);assert.equal((await call('/api/curriculum?limit=501',{headers})).status,400);
   await db.prepare('DELETE FROM curriculum_items').run();await db.prepare('DELETE FROM curriculum_blocks').run();
-  const generated=await mcpCall('save_question_pack',{requestId:randomUUID(),title:'Connected proof',mode:'diagnostic',questions:Array.from({length:20},(_,i)=>({question:`Integration question ${i}?`,options,answer:'A',explanation:'Test fixture explanation.',sources:[{title:'Test fixture',reference:'Local integration fixture; not clinical content',retrievedAt:new Date().toISOString()}],topicId:'C1',domain:'management',learningStage:'clinical',difficulty:'standard',learningObjective:'Test one integration fact',optionRationales:{A:'One is correct',B:'Two is not',C:'Three is not',D:'Four is not',E:'Five is not'}}))});
+  const generated=await mcpCall('save_question_pack',{requestId:randomUUID(),title:'Connected proof',mode:'diagnostic',questions:Array.from({length:20},(_,i)=>({question:`Integration question ${i}?`,...(i===0?{images:[skill.questionImages.bundled['chest-pa']]}:{}),options,answer:'A',explanation:'Test fixture explanation.',sources:[{title:'Test fixture',reference:'Local integration fixture; not clinical content',retrievedAt:new Date().toISOString()}],topicId:'C1',domain:'management',learningStage:'clinical',difficulty:'standard',learningObjective:'Test one integration fact',optionRationales:{A:'One is correct',B:'Two is not',C:'Three is not',D:'Four is not',E:'Five is not'}}))});
   assert.ok(generated.quizUrl??generated.url??generated.link,JSON.stringify(generated));
+  const imagePack=await mcpCall('get_question_pack',{packId:generated.id});
+  assert.deepEqual(imagePack.questions[0].images,[skill.questionImages.bundled['chest-pa']]);
   query.set('scope','mcp:read');
   const readConsent=await call('/authorize?'+query,{headers}),readHtml=await readConsent.text(),readCsrf=readHtml.match(/name="csrf" value="([^"]+)"/)[1];
   const readAllow=await call('/authorize',{method:'POST',redirect:'manual',headers:{...headers,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:readCsrf,decision:'allow'}).toString()});

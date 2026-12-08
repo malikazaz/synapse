@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {studyImages} from '../shared/question-images.js';
+import {question} from '../server/schema';
 import {parseQuestions,replay,fingerprint,balancedKey,DOMAINS} from '../shared/quiz.js';
 import {calculateCompetency,eligibleEvidence} from '../shared/competency.js';
 import {prepareMutation,acknowledge} from '../shared/offline.js';
@@ -21,6 +23,23 @@ test('fingerprints ignore numbering, answer letters, and option order',async()=>
   const q:any=parseQuestions(text)[0],other={...q,question:'Question 99: Test?',options:{...q.options,A:q.options.B,B:q.options.A},answer:'A'};
   assert.equal(await fingerprint(q),await fingerprint(other));
   for(const n of [1,7,20,31]){const key=balancedKey(n);const counts='ABCDE'.split('').map(k=>[...key].filter(l=>l===k).length);assert.equal(key.length,n);assert.ok(Math.max(...counts)-Math.min(...counts)<=1);}
+});
+test('image imports and MCP accept attributed images and keep visual evidence distinct',async()=>{
+  const [plain]=parseQuestions(text), [pictured]=parseQuestions(text+'\nImage: chest-pa\nImage: ecg-twelve');
+  assert.equal(plain.question,pictured.question);
+  assert.match(parseQuestions(text+'\nImage: The report describes a clear chest.')[0].question,/Image: The report/);
+  assert.deepEqual(pictured.images,[studyImages['chest-pa'],studyImages['ecg-twelve']]);
+  const {original_q_number,...payload}=pictured;
+  assert.deepEqual(question.parse(payload).images,pictured.images);
+  assert.notEqual(await fingerprint(plain),await fingerprint(pictured));
+  assert.equal(await fingerprint(pictured),await fingerprint({...pictured,images:pictured.images.map((x:any)=>({...x,alt:'Another description'}))}));
+  const external={...studyImages['chest-pa'],url:'https://example.org/radiograph.jpg'};
+  assert.deepEqual(parseQuestions(text+'\nImage: '+JSON.stringify(external))[0].images,[external]);
+  for(const bad of [{...external,url:'javascript:alert(1)'},{...external,sourceUrl:'https://user:password@example.org'},{...external,credit:''}]){
+    assert.throws(()=>parseQuestions(text+'\nImage: '+JSON.stringify(bad)),/Question 1, image 1/);
+    assert.equal(question.safeParse({...payload,images:[bad]}).success,false);
+  }
+  assert.throws(()=>parseQuestions(text+'\nImage: chest-pa'.repeat(5)),/At most four/);
 });
 function ev(n:number,at='2026-10-01T12:00:00Z',session='one',correct=true):any[]{return Array.from({length:n},(_,i)=>({eventId:session+i,fingerprint:session+i,sessionId:session,topicId:'C1',learningStage:'clinical',domain:DOMAINS[i%5],correct,completedAt:at,exposedAt:at,excluded:false}));}
 test('untested, red, provisional amber and coverage/retention green boundaries',()=>{

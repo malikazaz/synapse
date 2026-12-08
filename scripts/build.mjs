@@ -8,8 +8,8 @@ const root=resolve('.'),output=resolve(target);
 if(!['dist','dist-public'].includes(target)||!output.startsWith(root+sep))throw new Error('Unsafe build output path.');
 await rm(output,{recursive:true,force:true});
 await mkdir(resolve(output,'shared'),{recursive:true});
-for(const file of ['app.js','shell.js','styles.css','connected.css','mobile.css','manifest.json','icon-192.png','icon-512.png'])await copyFile(file,resolve(output,file));
-for(const file of ['quiz.js','offline.js'])await copyFile('shared/'+file,resolve(output,'shared',file));
+for(const file of ['app.js','quiz-aids.js','quiz-aids.css','chest-pa.jpg','ecg-twelve.jpg','ptb-xl-00017.png','shell.js','styles.css','connected.css','mobile.css','manifest.json','icon-192.png','icon-512.png'])await copyFile(file,resolve(output,file));
+for(const file of ['quiz.js','offline.js','question-images.js','reference-values.js'])await copyFile('shared/'+file,resolve(output,'shared',file));
 let html=await readFile('index.html','utf8');
 if(publicOnly){
   html=html.replace(/  <script src="updates.js" type="module"><\/script>\r?\n/,'');

@@ -1,6 +1,30 @@
 import {test,expect} from '@playwright/test';
 import {navigate,display,resume} from './navigation.js';
 
+test('image and reference panels preserve the active question on a phone',async({page},info)=>{
+  await page.setViewportSize({width:390,height:720});await page.goto('/?view=quiz');
+  await page.getByText('Add images to a question',{exact:true}).click();await page.getByRole('button',{name:'Load imaging demo'}).click();
+  await page.locator('#loadBtn').click();
+  const ref=page.getByRole('button',{name:'Reference values',exact:true});await ref.click();
+  const dialog=page.getByRole('dialog');await expect(dialog).toHaveAccessibleName('Reference values');
+  await dialog.getByRole('searchbox').fill('TSH');await expect(dialog.getByRole('cell',{name:'0.3–4.2 mU/L'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('reference-lookup.png')});
+  await dialog.getByRole('searchbox').fill('nonexistent');await expect(dialog.getByText(/No matching test/)).toBeVisible();
+  await page.keyboard.press('Escape');await expect(ref).toBeFocused();await expect(page.locator('#score')).toHaveText('Score 0');
+  const preview=page.getByRole('button',{name:/Enlarge image 1/});await preview.click();
+  await expect.poll(()=>dialog.locator('img').evaluate(el=>el.naturalWidth)).toBe(1929);
+  await page.screenshot({path:info.outputPath('image-viewer.png')});
+  await dialog.getByRole('button',{name:'Zoom in'}).click();await expect(dialog.locator('output')).toHaveText('2×');
+  expect(await dialog.locator('.image-stage').evaluate(el=>el.scrollWidth>el.clientWidth||el.scrollHeight>el.clientHeight)).toBe(true);
+  await dialog.getByRole('button',{name:'Fit',exact:true}).click();await dialog.getByText('Image credit and source').click();await expect(dialog.getByRole('link',{name:'CC0 1.0'})).toBeVisible();
+  await dialog.getByRole('button',{name:'Close'}).click();await expect(preview).toBeFocused();
+  await page.locator('[data-key=D]').click();await page.locator('#nextBtn').click();
+  await page.getByRole('button',{name:/Enlarge image 1/}).click();
+  await expect.poll(()=>dialog.locator('img').evaluate(el=>el.naturalWidth)).toBe(3507);
+  expect(await dialog.locator('.trace-only img').evaluate(el=>parseFloat(getComputedStyle(el).marginTop))).toBeLessThan(0);
+  await dialog.getByRole('button',{name:'Close'}).click();await page.locator('[data-key=B]').click();await expect(page.locator('#score')).toHaveText('Score 2');
+});
+
 test('lower answer options remain tappable on a short phone viewport',async({page})=>{
   await page.setViewportSize({width:390,height:600});await page.goto('/?view=quiz');
   await page.locator('#paste').fill('Question 1: A longer question with several relevant observations. Which of the following options is the best answer?\nA) A longer first option with enough text to wrap over several lines on a phone\nB) A longer second option with supporting detail to consider\nC) A third option with more detail to read before answering\nD) A fourth option near the bottom of the question\nE) The final option, which must stay fully reachable\nAnswer: E');

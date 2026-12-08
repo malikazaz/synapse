@@ -117,7 +117,7 @@ class Connected {
       if(!this.actor)throw new Error('Sign in before saving a pack to your account.');
       const questions=await window.synapseQuestions();if(!questions?.length)throw new Error('Paste, upload or start a quiz first.');
       const title=prompt('Name this question pack','Imported quiz');if(!title)return;
-      const data={requestId:id(),title,mode:'imported',questions:questions.map(q=>({question:q.question,options:q.options,answer:q.answer}))};
+      const data={requestId:id(),title,mode:'imported',questions:questions.map(q=>({question:q.question,options:q.options,answer:q.answer,...(q.images?.length?{images:q.images}:{})}))};
       // Persist the request ID so a network timeout can be retried without duplicate packs.
       await storage('put','save-request',{kind:'save-request',owner:this.actor.id,data});
       const p=await this.api('packs',data);await storage('delete','save-request');await storage('put','pack:'+p.id,{kind:'pack',owner:this.actor.id,pack:p});
