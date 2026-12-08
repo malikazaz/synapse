@@ -18,6 +18,15 @@ test('public upload and device export restore retain answer history',async({page
   const downloading=page.waitForEvent('download');await page.locator('#exportLocal').click();const file=await downloading;const backupPath=await file.path();
   const clean=await context.browser().newContext();try{const other=await clean.newPage();await other.goto('http://127.0.0.1:8788/synapse/');await other.locator('#restoreLocal').setInputFiles(backupPath);await expect(other.locator('#connectionNotice')).toContainText('Backup restored');await other.locator('#resumeBtn').click();await expect(other.locator('[data-key=A]')).toHaveClass(/wrong/);await other.locator('[data-key=B]').click();await expect(other.locator('#score')).toHaveText('Score 0');}finally{await clean.close();}
 });
+test('bundled image and lab lookup work offline under the public subpath',async({page,context})=>{
+  await page.goto('./');await page.evaluate(()=>navigator.serviceWorker.ready);await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+  await context.setOffline(true);await page.reload();await page.locator('#paste').fill(quiz+'\nImage: chest-pa');await page.locator('#loadBtn').click();
+  await page.getByRole('button',{name:/Enlarge image 1/}).click();const dialog=page.getByRole('dialog');
+  await expect.poll(()=>dialog.locator('img').evaluate(img=>img.naturalWidth)).toBe(1929);
+  await dialog.getByRole('button',{name:'Close'}).click();await page.getByRole('button',{name:'Reference values'}).click();
+  await dialog.getByRole('searchbox').fill('potassium');await expect(dialog.getByText('3.5–5.3 mmol/L')).toBeVisible();
+  await dialog.getByRole('button',{name:'Close'}).click();await page.locator('[data-key=B]').click();await expect(page.locator('#score')).toHaveText('Score 1');
+});
 test('public artifact contains only the browser runner and subpath assets',async({page})=>{
   await page.goto('./?pack=untrusted&view=progress');await expect(page.locator('#paste')).toBeVisible();
   for(const path of ['workspace.js','shared/sources.js','data/catalog.json','server/auth.ts','wrangler.production.jsonc','api/status'])expect((await page.request.get(path)).status()).toBe(404);

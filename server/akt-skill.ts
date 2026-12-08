@@ -1,5 +1,7 @@
 // Original Synapse workflow guidance. Reference documents remain at their publishers.
-export const AKT_SKILL_VERSION='akt-2';
+import {referenceGroups} from '../shared/reference-values.js';
+import {studyImages} from '../shared/question-images.js';
+export const AKT_SKILL_VERSION='akt-3';
 export const AKT_REFERENCES=[
   {id:'msc-practice',title:'MSC official AKT practice papers',url:'https://www.medschools.ac.uk/for-students/medical-licensing-assessment/practice-exam-for-the-ms-akt/',use:'UK exam format and application level; reviewed September 2026. Read examples for structure, never copy or closely paraphrase their questions.',rights:'Personal noncommercial downloads; no systematic question-bank extraction.'},
   {id:'msc-handbook',title:'MSC student handbook 2026/27',url:'https://www.medschools.ac.uk/wp-content/uploads/2026/10/MS-AKT-Student-Handbook-2027.pdf',use:'Official student-facing exam context; check the current edition for the exam year.',rights:'MSC personal-use terms.'},
@@ -7,7 +9,29 @@ export const AKT_REFERENCES=[
   {id:'retrieval-review',title:'Trumble et al. Distributed and retrieval practice in health professions education (2024)',url:'https://link.springer.com/article/10.1007/s10459-023-10274-3',use:'Systematic review supporting retrieval and distributed practice, with heterogeneous studies. Does not validate Synapse thresholds or guarantee an exam result.',rights:'CC BY 4.0; retain attribution and identify adaptations.'}
 ];
 export const AKT_SKILL={
-  version:AKT_SKILL_VERSION,reviewedAt:'2026-11-08',scope:'Personal UK medical-school AKT knowledge learning. No OSCE, placement sign-off or observed clinical competence tracking.',
+  version:AKT_SKILL_VERSION,reviewedAt:'2026-12-08',scope:'Personal UK medical-school AKT knowledge learning. No OSCE, placement sign-off or observed clinical competence tracking.',
+  referenceValues:{
+    scope:'Common non-pregnant adult study intervals from the MSCAA teaching guide and 2026 official practice paper. Official sample questions can supply intervals inline. Universal candidate access to a table in the live UK MS AKT has not been established.',
+    instructions:'Give each measured result and unit. Omit a routine adult interval from the stem when it is covered by the lookup with matching specimen, units and context. Let the learner find it. If a missing interval would make the question ambiguous, give the specific interval (e.g. paediatrics, pregnancy, assay or local lab). Give required oxygen conditions and sample type for blood gases. Verify clinical decision thresholds separately from reference intervals. Do not test a boundary on which credible ranges disagree.',
+    catalogue:referenceGroups.map(group=>({group:group.title,tests:group.rows.map(([name,interval])=>({name,interval})),source:group.url}))
+  },
+  questionImages:{
+    format:'Optional images array, up to four per question. Each object contains url (direct HTTPS image or bundled key), alt (neutral description), sourceUrl (original file or dataset record), credit (author and any alterations), license (name and version), licenseUrl (rights statement). All links must use HTTPS. For a bundled figure copy the complete object below. External image links need connectivity.',
+    bundled:studyImages,
+    recordNotes:'ptb-xl-00017 is a rendering of the 500 Hz source record 00017_hr in PTB-XL 1.0.3. It has 12 leads and a ten-second lead II strip. The source metadata records AFLT at 100.0; zero-valued labels are not confirmed diagnoses. Inspect the tracing and match the question to visible evidence. For additional recordings use a verified exported raster and the precise record citation.',
+    collections:[
+      {name:'Wikimedia Commons',url:'https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia',use:'ECGs, radiography, ultrasound, CT, MRI and histology. Verify the individual file page, author, rights and full-size pixel URL.'},
+      {name:'Clinical ECG dataset directory (aaekay)',url:'https://github.com/aaekay/ecg-datasets#-clinical-ecg-datasets',use:'Discovery by lead count, recording length and condition. Follow the original repository link and check the version-specific access policy, licence, annotations and waveform. Some entries require credentials or a data-use agreement. Cite the original record and its creator.'},
+      {name:'PhysioNet 12-lead arrhythmia database 1.0.0',url:'https://physionet.org/content/ecg-arrhythmia/1.0.0/',use:'Zheng, Guo and Chu. Open access, CC BY 4.0. Use the annotated rhythm and actual leads to choose an appropriate case; retain record ID, scale and the attribution on the exported image.'},
+      {name:'MIT-BIH Arrhythmia Database 1.0.0',url:'https://physionet.org/content/mitdb/1.0.0/',use:'Two-channel ambulatory recordings with beat annotations, Open Data Commons Attribution 1.0. Use a documented time window for rhythm interpretation. Verify lead names in the individual record. Choose a full 12-lead study when assessing axis or territorial changes.'},
+      {name:'PhysioNet PTB-XL 1.0.3',url:'https://physionet.org/content/ptb-xl/1.0.3/',use:'12-lead ECG waveforms, CC BY 4.0. Use a verified published recording. Render calibrated leads only when you can check the exported figure and provide a stable image link. Cite the record, dataset and version.'},
+      {name:'TCIA LIDC-IDRI',url:'https://www.cancerimagingarchive.net/collection/lidc-idri/',use:'Chest CT and radiographic imaging; image series CC BY 3.0. Check the series, slice, plane, orientation and window. Cite the collection DOI and record the exported slice.'},
+      {name:'TCIA PROSTATEx',url:'https://www.cancerimagingarchive.net/collection/prostatex/',use:'Prostate MRI; MR series CC BY 3.0. Preserve sequence and orientation; check asset-specific credit.'},
+      {name:'CDC Public Health Image Library',url:'https://wwwn.cdc.gov/phil/FAQ.aspx',use:'Microscopy, pathology and infectious disease images. Select items marked public domain on the individual record; credit the listed contributor.'}
+    ],
+    workflow:'Use images when interpreting visual evidence is the learning objective. Inspect the actual pixels at phone and zoomed sizes and confirm the key against the case and a clinical source. Use a neutral title and alt. Exclude identifying text and metadata, diagnostic overlays, arrows that give away the answer, and irrelevant stock or synthetic diagnostic images. Keep laterality, calibration (ECG speed and gain), and the full diagnostic field. Keep answer-bearing source titles or findings in the explanation or credit disclosure.',
+    rights:'Verify reuse and adaptation rights for the actual file, including third-party figures, and record attribution, changes and licence link. Prefer CC0/public domain or CC BY. Supply a stable browser-displayable figure, not a webpage, DICOM, WFDB or time-limited link. Never invent a URL, asset, licence, interpretation or permission. If an essential figure cannot be verified and displayed, omit or redesign the item.'
+  },
   workflow:[
     'Read get_study_context before choosing a topic or generating. Read get_curriculum_context for the relevant year/block guide scope, core versus self-directed content and unresolved labels. Respect requested topics, stage, number and supplied material; otherwise use active blocks, due reviews, domain gaps, stage evidence and upcoming exams. Exam proximity changes priorities, never lowers evidence requirements.',
     'The learner learns through questions. Default to a short foundation pack for new or unclassified topics, not a preliminary lecture or immediate long clinical scenarios. Ask a clarification only when needed. The learner can explicitly override the recommended stage.',
@@ -18,7 +42,7 @@ export const AKT_SKILL={
   stages:{
     foundation:{purpose:'Build a usable mental model one concept at a time.',format:'Short direct question, usually without a patient vignette. Ask about a definition, causal mechanism, risk factor, hallmark feature, purpose of a test, treatment principle or red flag. The lead-in should be answerable before options are visible.',sequence:'Begin with what the condition is, why it occurs and what distinguishes it, then basic investigation and management principles. For presentations begin with common causes, discriminating history/examination findings and urgency. Introduce specialised terms in explanations.',avoid:'Rare trivia, several reasoning steps, obscure numeric cut-offs without context, elaborate clinical scenes, or labelling simple recall as exam-level application.'},
     focused:{purpose:'Connect concepts and discriminate within a topic.',format:'A short comparison or mini-context asking one diagnostic, investigation, mechanism or management decision. Build on foundations; one or two reasoning steps. Do not equate all diagnosis questions with full clinical vignettes.',sequence:'Contrast plausible alternatives; explain why a finding changes the differential, why one test is useful or why a management choice fits the stated circumstances.'},
-    clinical:{purpose:'Apply integrated knowledge in original UK AKT-style single-best-answer questions.',format:'A coherent clinical vignette with relevant age, setting, time course, history, examination and tests as needed, followed by one decision. Provide necessary units/reference intervals. Distinguish initial, next, definitive, urgent and long-term decisions explicitly.',sequence:'Mix topics and domains once preparatory evidence supports it, include safe escalation and uncertainty where clinically relevant. Patient demographics must have a reason and must not substitute for evidence.'}
+    clinical:{purpose:'Apply integrated knowledge in original UK AKT-style single-best-answer questions.',format:'A coherent clinical vignette with relevant age, setting, time course, history, examination and tests as needed, followed by one decision. Give measured values and units; apply referenceValues for interval lookup and exceptions. Distinguish initial, next, definitive, urgent and long-term decisions explicitly.',sequence:'Mix topics and domains once preparatory evidence supports it, include safe escalation and uncertainty where clinically relevant. Patient demographics must have a reason and must not substitute for evidence.'}
   },
   progression:[
     'Stages and competency domains are separate axes. One question awards evidence only to one primary topic and one primary domain; secondary tags award none. All stages share the same topic history.',
@@ -50,7 +74,7 @@ export const AKT_SKILL={
   "patternsToKeep": [
     "Short, coherent cases with a clear lead-in and one decision. AKT-style does not mean long: include time course, functional impact, discriminating examination findings and relevant negative findings when they change the answer.",
     "Test interpretation of findings, not just naming a diagnosis: use mechanism, anatomy, investigation selection, treatment sequence, complications, prognosis and appropriate non-intervention as the blueprint requires.",
-    "Provide usable investigation data with units and reference ranges. Distinguish the purpose of a test, diagnostic specificity, an initial test and a confirmatory test.",
+    "Give measured results and units. Apply the referenceValues lookup rule. Distinguish the purpose of a test, diagnostic specificity, an initial test and a confirmatory test.",
     "Use plausible near alternatives that expose a specific misconception. A treatment may be appropriate at a different stage or by a different route; explain that difference rather than teaching that every distractor is universally wrong."
   ],
   "rules": [
@@ -112,6 +136,7 @@ export const AKT_SKILL={
   preSaveReview:{
   "method": "Before save_question_pack, review the draft as if the key were unknown. These are authoring checks performed in ChatGPT, not automatic clinical validation by Synapse.",
   "checks": [
+    "For image questions, verify the visible evidence, rights, attribution, neutral description and direct image link. Apply the shared referenceValues catalogue before deciding whether the stem needs a specific interval.",
     "Cover options and headings: is the task answerable from the stem and lead-in?",
     "Argue for the strongest distractor: what stated fact makes it less appropriate? If that fact is absent, repair the stem or options.",
     "Check the exact current source supports the key, decisive qualifiers and explanation. Identify access limitations honestly; omit unsupported claims.",

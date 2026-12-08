@@ -1,4 +1,5 @@
 // Shared by the offline quiz runner and the server. No network or AI calls.
+import {parseImageLine,studyImages} from './question-images.js';
 export const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 export const DOMAINS = ['recognition', 'foundations', 'investigations', 'management', 'safety'];
 export const DOMAIN_LABELS = {
@@ -12,13 +13,23 @@ export function parseQuestions(rawText) {
     const lines = block.split(/\n/).map(l => l.trim()).filter(Boolean);
     if (!lines.length) continue;
     const number = questions.length + 1;
-    const options = {}, qLines = [];
+    const options = {}, qLines = [], images = [];
     let answer = null;
     for (const line of lines) {
       const m = line.match(/^([A-E])\)\s*(.*)$/);
       if (m) { options[m[1]] = (m[2] ?? '').trim(); continue; }
       const a = line.match(/^Answer:\s*(.*)$/i);
       if (a) { answer = (a[1] ?? '').trim(); continue; }
+      const image = line.match(/^Image:\s*(.*)$/i);
+      // Existing text-only packs sometimes use "Image:" as a prose label.
+      const figure = image?.[1].trim();
+      if (figure && (Object.hasOwn(studyImages,figure) || figure.startsWith('{') || /^https?:\/\//i.test(figure))) {
+        try {
+          if (images.length === 4) throw new Error('At most four images per question.');
+          images.push(parseImageLine(figure));
+        } catch (error) { throw new Error(`Question ${number}, image ${images.length+1}: ${error.message}`); }
+        continue;
+      }
       qLines.push(line);
     }
     const question = qLines.join('\n').trim();
@@ -26,7 +37,7 @@ export function parseQuestions(rawText) {
     if (Object.keys(options).length !== 5) throw new Error(`Could not parse question block #${number}: Expected 5 options (A-E), found ${Object.keys(options).length}.`);
     if (!answer) throw new Error(`Could not parse question block #${number}: No 'Answer:' line found.`);
     if (!options[answer]) throw new Error(`Could not parse question block #${number}: Answer '${answer}' is not a valid option key.`);
-    questions.push({ question, options, answer, original_q_number: number });
+    questions.push({ question, options, answer, original_q_number: number, ...(images.length ? {images} : {}) });
   }
   if (!questions.length) throw new Error('No valid questions could be parsed from the input.');
   return questions;
@@ -40,7 +51,9 @@ export async function digest(value) {
 export async function fingerprint(q) {
   const clean = s => String(s).normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
   // Numbering and shuffled option positions must not turn a retake into new evidence.
-  return digest([clean(q.question.replace(/^Question\s+\d+:\s*/i, '')), Object.values(q.options).map(clean).sort()]);
+  const identity = [clean(q.question.replace(/^Question\s+\d+:\s*/i, '')), Object.values(q.options).map(clean).sort()];
+  if (q.images?.length) identity.push(q.images.map(image=> image.url.split('#')[0]));
+  return digest(identity);
 }
 
 export function replay(questions, events) {

@@ -15,6 +15,7 @@
 import { parseQuestions as parseQuizText, replay } from './shared/quiz.js';
 import { connected } from './connected.js';
 import './shell.js';
+import {openReferenceValues,showQuestionImages} from './quiz-aids.js';
 
 (() => {
   'use strict';
@@ -397,6 +398,7 @@ C) Jupiter
 D) Mercury
 E) Saturn
 Answer: B</pre>
+            <details><summary>Add images to a question</summary><p>Put one <code>Image:</code> line in the question block for each figure (up to four). Try <code>Image: chest-pa</code>, <code>Image: ecg-twelve</code> or <code>Image: ptb-xl-00017</code>. All three are available offline.</p><p>For a linked image, put a JSON object after <code>Image:</code> with <code>url</code> (direct image), <code>alt</code> (neutral description), <code>sourceUrl</code>, <code>credit</code>, <code>license</code> and <code>licenseUrl</code>. Use HTTPS links. Linked images require connectivity.</p><button type="button" class="btn secondary small" id="imagingDemo">Load imaging demo</button></details>
             <div class="help muted">Install as an app on iPhone/iPad: Share → <b>Add to Home Screen</b>. ${connected.localOnly?'Your questions and answers stay in this browser. Export a backup before clearing browser data or moving to another device.':'Pasted and uploaded quizzes stay on this device unless you save them to your account. Downloaded packs work offline.'}</div>
           </aside>
         </div>
@@ -425,6 +427,10 @@ Answer: B</pre>
       }
     });
 
+    document.getElementById('imagingDemo').onclick=()=>{
+      paste.value=['On this frontal radiograph, which chamber forms most of the left cardiac border?', 'Image: chest-pa', 'A) Right atrium','B) Left atrium','C) Right ventricle','D) Left ventricle','E) Right ventricular outflow tract','Answer: D','','On this ECG recorded at 25 mm/s, which approximate ventricular rate best fits the lead II rhythm strip?', 'Image: ecg-twelve','A) 25 beats/min','B) 45 beats/min','C) 75 beats/min','D) 100 beats/min','E) 150 beats/min','Answer: B'].join('\n');
+      paste.focus();
+    };
     demoBtn.addEventListener('click', () => {
       paste.value = [
         'Which planet is known as the "Red Planet"?',
@@ -524,6 +530,7 @@ Answer: B</pre>
                 <div class="badge score" id="score">Score ${state.score}</div>
               </div>
               <div class="row" style="align-items:center">
+                <button type="button" id="referenceBtn" class="btn secondary small" aria-haspopup="dialog" aria-label="Reference values"><span class="wide">Reference values</span><span class="compact">Ranges</span></button>
                 <button id="toggleNavBtn" aria-label="Question list" class="btn secondary small" aria-expanded="${!state.navCollapsed}" aria-controls="questionNavigator"><span class="list-label">${state.navCollapsed ? 'Question list' : 'Hide list'}</span><span class="list-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg></span></button>
                 <button id="quizToolsBtn" class="btn ghost small" aria-label="Quiz settings and save status" aria-haspopup="dialog">•••</button>
                 <button id="homeBtn" class="btn secondary small" title="Your answers remain saved on this device">${connected.localOnly?'New quiz':'Exit quiz'}</button>
@@ -534,6 +541,7 @@ Answer: B</pre>
             <div class="quiz-scroll" data-question-id="${escapeHtml(q.id)}" tabindex="0" role="region" aria-label="Question and answer choices">
             ${stageLabel?`<p class="eyebrow">${stageLabel} · ${escapeHtml(q.difficulty??'')}</p>`:''}
             <div class="question" tabindex="-1">${escapeHtml(q.question)}</div>
+            <div class="question-images"></div>
             ${!connected.localOnly&&!record.selection_history.length?`<label class="fine-print"><span>Confidence <small>(optional)</small></span> <select id="answerConfidence"><option value="">Not recorded</option><option value="unsure">Unsure / guessing</option><option value="partial">Partly sure</option><option value="confident">Confident</option></select></label>`:''}
 
             <div class="options">${hideOptions?'<div class="recall-panel"><p>Try answering from memory before looking at the choices.</p><button class="btn" id="revealOptions">Reveal A–E options</button><p class="fine-print">Only your first selected option counts towards your score.</p></div>':optsHtml}</div>
@@ -558,6 +566,9 @@ Answer: B</pre>
       </section>
     `;
 
+    const referenceBtn=app.querySelector('#referenceBtn');
+    referenceBtn.onclick=()=>openReferenceValues(referenceBtn);
+    showQuestionImages(app.querySelector('.question-images'),q.images);
     const scroll=app.querySelector('.quiz-scroll');if(scroll)scroll.scrollTop=scrollTop;
     app.querySelector('#reviewExplanation')?.addEventListener('click',()=>{const explanation=app.querySelector('.explanation');explanation.open=!explanation.open;if(explanation.open)explanation.scrollIntoView({block:'start',behavior:'instant'});});
     const revealButton = app.querySelector('#revealOptions');
@@ -708,7 +719,7 @@ Answer: B</pre>
 
       if (state.screen === 'quiz' && connected.tab === 'quiz' && !document.querySelector('dialog[open]')) {
         if (key === 'b') prevQuestion();
-        if (key === ' ') {
+        if (key === ' ' && !e.target.closest?.('#referenceBtn,.image-preview')) {
           e.preventDefault();
           nextQuestion().catch(error => connected.notify(error.message, true));
         }

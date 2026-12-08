@@ -1,4 +1,5 @@
 import {replay,LETTERS} from './quiz.js';
+import {validQuestionImage} from './question-images.js';
 // A committed IndexedDB transaction, not just a successful request, is the save boundary.
 export function openDatabase(){
   return new Promise((resolve,reject)=>{const req=indexedDB.open('synapse-ccs',1);req.onupgradeneeded=()=>req.result.createObjectStore('records');req.onerror=()=>reject(req.error);req.onsuccess=()=>resolve(req.result);});
@@ -32,6 +33,7 @@ export function validateDeviceBackup(backup,owner){
     if(record.owner&&record.owner!==owner)throw new Error('Sign in to the account that owns this backup.');
     const pack=record.pack;
     if(!pack||!Array.isArray(pack.questions)||!pack.questions.length||pack.questions.length>200)throw new Error('Invalid backup pack.');
+    if(pack.questions.some(q=>q.images!==undefined && (!Array.isArray(q.images)||q.images.length>4||!q.images.every(validQuestionImage))))throw new Error('Invalid backup question images.');
     const questionIds=pack.questions.map(q=>q.id);
     if(new Set(questionIds).size!==questionIds.length||pack.questions.some(q=>!uuid.test(q.id)||typeof q.question!=='string'||!LETTERS.includes(q.answer)||LETTERS.some(k=>typeof q.options?.[k]!=='string')))throw new Error('Invalid backup questions.');
     if(pack.questions.some(q=>!Number.isInteger(q.original_q_number)||q.original_q_number<1||q.original_q_number>200||(q.explanation!==undefined&&typeof q.explanation!=='string')||(q.sources!==undefined&&!Array.isArray(q.sources))))throw new Error('Invalid backup question metadata.');
